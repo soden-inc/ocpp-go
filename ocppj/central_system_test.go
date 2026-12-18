@@ -3,6 +3,7 @@ package ocppj_test
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -117,10 +118,11 @@ func (suite *OcppJTestSuite) TestCentralSystemInvalidMessageHook() {
 	serializedPayload, err := json.Marshal(mockPayload)
 	require.NoError(t, err)
 	invalidMessage := fmt.Sprintf("[2,\"%v\",\"%s\",%v]", mockID, MockFeatureName, string(serializedPayload))
-	expectedError := fmt.Sprintf("[4,\"%v\",\"%v\",\"%v\",{}]", mockID, ocppj.FormationViolation, "json: cannot unmarshal number into Go struct field MockRequest.mockValue of type string")
+	// The struct name in encoding/json's error text differs between Go versions.
+	expectedErrorPattern := regexp.MustCompile(fmt.Sprintf(`^\[4,"%v","%v","json: cannot unmarshal number into Go struct field \w*\.mockValue of type string",\{\}\]$`, mockID, ocppj.FormationViolation))
 	writeHook := suite.mockServer.On("Write", mockChargePointId, mock.Anything).Return(nil).Run(func(args mock.Arguments) {
 		data := args.Get(1).([]byte)
-		assert.Equal(t, expectedError, string(data))
+		assert.Regexp(t, expectedErrorPattern, string(data))
 	})
 	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
 	// Setup hook 1
@@ -141,7 +143,7 @@ func (suite *OcppJTestSuite) TestCentralSystemInvalidMessageHook() {
 	assert.Equal(t, ocppj.FormationViolation, ocppErr.Code)
 	// Setup hook 2
 	mockError := ocpp.NewError(ocppj.InternalError, "custom error", mockID)
-	expectedError = fmt.Sprintf("[4,\"%v\",\"%v\",\"%v\",{}]", mockError.MessageId, mockError.Code, mockError.Description)
+	expectedError := fmt.Sprintf("[4,\"%v\",\"%v\",\"%v\",{}]", mockError.MessageId, mockError.Code, mockError.Description)
 	writeHook.Run(func(args mock.Arguments) {
 		data := args.Get(1).([]byte)
 		assert.Equal(t, expectedError, string(data))
