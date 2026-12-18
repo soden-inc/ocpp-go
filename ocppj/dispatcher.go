@@ -549,6 +549,11 @@ func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC chan st
 	clientContextMap := map[string]clientTimeoutContext{} // Empty at the beginning
 	// Dispatcher Loop
 	for {
+		// rdy and clientQueue describe the client of the current event only. Carrying
+		// them over lets a later event for another client (e.g. a timeout) dispatch
+		// against a queue that is not its own.
+		rdy = false
+		clientQueue = nil
 		select {
 		case <-stoppedC:
 			// Server was stopped
@@ -656,8 +661,11 @@ func (d *DefaultServerDispatcher) dispatchNextRequest(clientID string) (clientCt
 		log.Errorf("failed to dispatch next request for %s, no request queue available", clientID)
 		return
 	}
-	el := q.Peek()
-	bundle, _ := el.(RequestBundle)
+	bundle, ok := q.Peek().(RequestBundle)
+	if !ok || bundle.Call == nil {
+		log.Errorf("failed to dispatch next request for %s, request queue is empty", clientID)
+		return
+	}
 	jsonMessage := bundle.Data
 	callID := bundle.Call.GetUniqueId()
 	d.pendingRequestState.AddPendingRequest(clientID, callID, bundle.Call.Payload)
