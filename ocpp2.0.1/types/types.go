@@ -269,8 +269,9 @@ type MessageContent struct {
 }
 
 type GroupIdToken struct {
-	IdToken string      `json:"idToken" validate:"max=36"`
-	Type    IdTokenType `json:"type" validate:"required,idTokenType"`
+	IdToken        string           `json:"idToken" validate:"max=36"`
+	Type           IdTokenType      `json:"type" validate:"required,idTokenType"`
+	AdditionalInfo []AdditionalInfo `json:"additionalInfo,omitempty" validate:"omitempty,dive"`
 }
 
 func isValidGroupIdToken(sl validator.StructLevel) {
@@ -292,6 +293,7 @@ type IdTokenInfo struct {
 	Language2           string              `json:"language2,omitempty" validate:"max=8"`
 	GroupIdToken        *GroupIdToken       `json:"groupIdToken,omitempty"`
 	PersonalMessage     *MessageContent     `json:"personalMessage,omitempty"`
+	EvseID              []int               `json:"evseId,omitempty" validate:"omitempty"` // Only used when the IdToken is only valid for one or more specific EVSEs, not for the entire Charging Station.
 }
 
 // NewIdTokenInfo creates an IdTokenInfo. Optional parameters may be set afterwards on the initialized struct.
@@ -519,6 +521,7 @@ type ChargingSchedulePeriod struct {
 	StartPeriod  int     `json:"startPeriod" validate:"gte=0"`
 	Limit        float64 `json:"limit" validate:"gte=0"`
 	NumberPhases *int    `json:"numberPhases,omitempty" validate:"omitempty,gte=0"`
+	PhaseToUse   *int    `json:"phaseToUse,omitempty" validate:"omitempty"` // Values 1..3. Used if numberPhases=1 and the EVSE is capable of switching the phase connected to the EV.
 }
 
 func NewChargingSchedulePeriod(startPeriod int, limit float64) ChargingSchedulePeriod {
