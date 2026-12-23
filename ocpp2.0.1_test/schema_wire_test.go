@@ -2,6 +2,7 @@ package ocpp2_test
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,8 +12,11 @@ import (
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/diagnostics"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/display"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/iso15118"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/meter"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/provisioning"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/smartcharging"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/tariffcost"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/transactions"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/types"
 )
 
@@ -58,6 +62,15 @@ func (suite *OcppV2TestSuite) TestPayloadsRoundTripSchemaProperties() {
 		{&provisioning.GetVariablesResponse{}, `{"getVariableResult":[{"attributeStatus":"Rejected","component":{"name":"c"},"variable":{"name":"v"},"attributeStatusInfo":{"reasonCode":"WriteOnly"}}]}`},
 		{&availability.HeartbeatRequest{}, `{"customData":{"vendorId":"com.example","counter":3,"nested":{"list":[1,"a",true]}}}`},
 		{&provisioning.BootNotificationResponse{}, `{"currentTime":"2026-01-02T03:04:05Z","interval":300,"status":"Accepted","customData":{"vendorId":"com.example"}}`},
+		{&transactions.TransactionEventRequest{}, `{"eventType":"Started","timestamp":"2026-01-02T03:04:05Z","triggerReason":"Authorized","seqNo":0,"transactionInfo":{"transactionId":"t1"},"idToken":{"idToken":"","type":"NoAuthorization"}}`},
+		{&meter.MeterValuesRequest{}, `{"evseId":1,"meterValue":[{"timestamp":"2026-01-02T03:04:05Z","sampledValue":[{"value":1.5,"signedMeterValue":{"signedMeterData":"ZGF0YQ==","signingMethod":"","encodingMethod":"OCMF","publicKey":""}}]}]}`},
+		{&provisioning.SetVariablesRequest{}, `{"setVariableData":[{"attributeValue":"","component":{"name":"c"},"variable":{"name":"v"}}]}`},
+		{&provisioning.GetVariablesResponse{}, `{"getVariableResult":[{"attributeStatus":"Accepted","attributeValue":"` + strings.Repeat("a", 2500) + `","component":{"name":"c"},"variable":{"name":"v"}}]}`},
+		{&iso15118.GetCertificateStatusResponse{}, `{"status":"Failed"}`},
+		{&diagnostics.LogStatusNotificationRequest{}, `{"status":"AcceptedCanceled","requestId":1}`},
+		{&diagnostics.ClearVariableMonitoringResponse{}, `{"clearMonitoringResult":[{"id":0,"status":"Accepted"}]}`},
+		{&tariffcost.CostUpdatedRequest{}, `{"totalCost":0,"transactionId":"t1"}`},
+		{&diagnostics.GetLogRequest{}, `{"logType":"DiagnosticsLog","requestId":1,"log":{"remoteLocation":"ftp-server/logs"}}`},
 		{&smartcharging.SetChargingProfileRequest{}, `{"evseId":1,"chargingProfile":{"id":1,"stackLevel":0,"chargingProfilePurpose":"TxDefaultProfile","chargingProfileKind":"Relative","chargingSchedule":[{"id":1,"chargingRateUnit":"A","chargingSchedulePeriod":[{"startPeriod":0,"limit":16,"numberPhases":1,"phaseToUse":2}]}]}}`},
 	}
 	for _, entry := range table {
@@ -82,4 +95,25 @@ func (suite *OcppV2TestSuite) TestMalformedCustomDataIsIgnored() {
 	b, err := json.Marshal(availability.HeartbeatRequest{CustomData: customData})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"customData":{"vendorId":"com.example","x":1}}`, string(b))
+}
+
+// Properties that earlier versions of this package dropped are kept but not validated, so that messages
+// accepted before are not rejected because of their content.
+func (suite *OcppV2TestSuite) TestRecognisedPropertiesDoNotCauseRejection() {
+	t := suite.T()
+	long := strings.Repeat("x", 600)
+	var table = []struct {
+		payload interface{}
+		json    string
+	}{
+		{&provisioning.GetReportResponse{}, `{"status":"Accepted","statusInfo":{"reasonCode":"` + long + `"}}`},
+		{&provisioning.GetVariablesResponse{}, `{"getVariableResult":[{"attributeStatus":"Rejected","component":{"name":"c"},"variable":{"name":"v"},"attributeStatusInfo":{"reasonCode":"` + long + `"}}]}`},
+		{&provisioning.SetVariablesResponse{}, `{"setVariableResult":[{"attributeStatus":"Rejected","component":{"name":"c"},"variable":{"name":"v"},"attributeStatusInfo":{"reasonCode":"` + long + `"}}]}`},
+		{&authorization.AuthorizeResponse{}, `{"idTokenInfo":{"status":"Accepted","groupIdToken":{"idToken":"g","type":"Central","additionalInfo":[{"additionalIdToken":"` + long + `","type":"t"}]}}}`},
+		{&smartcharging.GetCompositeScheduleResponse{}, `{"status":"Accepted","statusInfo":{"reasonCode":"` + long + `"},"schedule":{"evseId":-1,"duration":-1,"scheduleStart":"2026-01-02T03:04:05Z","chargingRateUnit":"X","chargingSchedulePeriod":[]}}`},
+	}
+	for _, entry := range table {
+		require.NoError(t, json.Unmarshal([]byte(entry.json), entry.payload))
+		assert.NoError(t, types.Validate.Struct(entry.payload))
+	}
 }

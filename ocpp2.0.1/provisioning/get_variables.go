@@ -45,7 +45,7 @@ type GetVariableResult struct {
 	Component       types.Component   `json:"component" validate:"required"`
 	Variable        types.Variable    `json:"variable" validate:"required"`
 	// AttributeStatusInfo carries detailed information about the attribute status.
-	AttributeStatusInfo *types.StatusInfo `json:"attributeStatusInfo,omitempty" validate:"omitempty"`
+	AttributeStatusInfo *types.StatusInfo `json:"attributeStatusInfo,omitempty" validate:"-"`
 }
 
 // The field definition of the GetVariables request payload sent by the CSMS to the Charging Station.

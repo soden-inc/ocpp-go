@@ -271,7 +271,7 @@ type MessageContent struct {
 type GroupIdToken struct {
 	IdToken        string           `json:"idToken" validate:"max=36"`
 	Type           IdTokenType      `json:"type" validate:"required,idTokenType"`
-	AdditionalInfo []AdditionalInfo `json:"additionalInfo,omitempty" validate:"omitempty,dive"`
+	AdditionalInfo []AdditionalInfo `json:"additionalInfo,omitempty" validate:"-"`
 }
 
 func isValidGroupIdToken(sl validator.StructLevel) {

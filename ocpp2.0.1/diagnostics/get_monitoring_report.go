@@ -42,7 +42,7 @@ type GetMonitoringReportRequest struct {
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type GetMonitoringReportResponse struct {
 	Status     types.GenericDeviceModelStatus `json:"status" validate:"required,genericDeviceModelStatus"` // This field indicates whether the Charging Station was able to accept the request.
-	StatusInfo *types.StatusInfo              `json:"statusInfo,omitempty" validate:"omitempty"`           // Detailed status information.
+	StatusInfo *types.StatusInfo              `json:"statusInfo,omitempty" validate:"-"`                   // Detailed status information.
 	CustomData *types.CustomData              `json:"customData,omitempty" validate:"omitempty"`
 }
 

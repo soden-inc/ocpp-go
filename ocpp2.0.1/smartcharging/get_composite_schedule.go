@@ -30,6 +30,9 @@ func isValidGetCompositeScheduleStatus(fl validator.FieldLevel) bool {
 }
 
 // CompositeSchedule is the OCPP 2.0.1 CompositeScheduleType.
+//
+// The CompositeScheduleType fields are not validated, so that responses that were accepted before these
+// fields existed are still accepted.
 type CompositeSchedule struct {
 	// Deprecated: not part of the OCPP 2.0.1 CompositeScheduleType. Use ScheduleStart instead.
 	// It is only sent when set, and never filled by a peer that follows the specification.
@@ -39,11 +42,11 @@ type CompositeSchedule struct {
 	// that follows the specification.
 	ChargingSchedule *types.ChargingSchedule `json:"chargingSchedule,omitempty" validate:"omitempty"`
 
-	EvseID                 int                            `json:"evseId" validate:"gte=0"`                                             // The EVSE for which the schedule is requested. 0 is the whole Charging Station.
-	Duration               int                            `json:"duration" validate:"gte=0"`                                           // Duration of the schedule in seconds.
-	ScheduleStart          *types.DateTime                `json:"scheduleStart,omitempty" validate:"omitempty"`                        // Date and time at which the schedule becomes active. All time measurements within the schedule are relative to this timestamp.
-	ChargingRateUnit       types.ChargingRateUnitType     `json:"chargingRateUnit,omitempty" validate:"omitempty,chargingRateUnit201"` // The unit of measure the limits are expressed in.
-	ChargingSchedulePeriod []types.ChargingSchedulePeriod `json:"chargingSchedulePeriod,omitempty" validate:"omitempty,dive"`          // List of charging schedule periods.
+	EvseID                 int                            `json:"evseId" validate:"-"`                           // The EVSE for which the schedule is requested. 0 is the whole Charging Station.
+	Duration               int                            `json:"duration" validate:"-"`                         // Duration of the schedule in seconds.
+	ScheduleStart          *types.DateTime                `json:"scheduleStart,omitempty" validate:"-"`          // Date and time at which the schedule becomes active. All time measurements within the schedule are relative to this timestamp.
+	ChargingRateUnit       types.ChargingRateUnitType     `json:"chargingRateUnit,omitempty" validate:"-"`       // The unit of measure the limits are expressed in.
+	ChargingSchedulePeriod []types.ChargingSchedulePeriod `json:"chargingSchedulePeriod,omitempty" validate:"-"` // List of charging schedule periods.
 }
 
 // The field definition of the GetCompositeSchedule request payload sent by the CSMS to the Charging System.
@@ -61,7 +64,7 @@ type GetCompositeScheduleResponse struct {
 	// Deprecated: the OCPP 2.0.1 GetCompositeScheduleResponse has no evseId; it is part of the schedule
 	// (CompositeSchedule.EvseID). The field is neither sent nor received.
 	EvseID     int                `json:"-" validate:"gte=0"`
-	StatusInfo *types.StatusInfo  `json:"statusInfo,omitempty" validate:"omitempty"`
+	StatusInfo *types.StatusInfo  `json:"statusInfo,omitempty" validate:"-"`
 	Schedule   *CompositeSchedule `json:"schedule,omitempty" validate:"omitempty"`
 	CustomData *types.CustomData  `json:"customData,omitempty" validate:"omitempty"`
 }

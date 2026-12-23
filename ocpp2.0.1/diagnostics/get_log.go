@@ -67,7 +67,7 @@ type GetLogRequest struct {
 type GetLogResponse struct {
 	Status     LogStatus         `json:"status" validate:"required,logStatus"`            // This field indicates whether the Charging Station was able to accept the request.
 	Filename   string            `json:"filename,omitempty" validate:"omitempty,max=256"` // This contains the name of the log file that will be uploaded. This field is not present when no logging information is available.
-	StatusInfo *types.StatusInfo `json:"statusInfo,omitempty" validate:"omitempty"`       // Detailed status information.
+	StatusInfo *types.StatusInfo `json:"statusInfo,omitempty" validate:"-"`               // Detailed status information.
 	CustomData *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 

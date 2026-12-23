@@ -43,7 +43,7 @@ type GetReportRequest struct {
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type GetReportResponse struct {
 	Status     types.GenericDeviceModelStatus `json:"status" validate:"required,genericDeviceModelStatus"`
-	StatusInfo *types.StatusInfo              `json:"statusInfo,omitempty" validate:"omitempty"` // Detailed status information.
+	StatusInfo *types.StatusInfo              `json:"statusInfo,omitempty" validate:"-"` // Detailed status information.
 	CustomData *types.CustomData              `json:"customData,omitempty" validate:"omitempty"`
 }
 

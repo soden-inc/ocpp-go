@@ -46,8 +46,8 @@ type SetVariableResult struct {
 	Component       types.Component   `json:"component" validate:"required"`
 	Variable        types.Variable    `json:"variable" validate:"required"`
 	// StatusInfo carries detailed information about the attribute status.
-	// It is the attributeStatusInfo field of the OCPP 2.0.1 SetVariableResultType.
-	StatusInfo *types.StatusInfo `json:"attributeStatusInfo,omitempty" validate:"omitempty"`
+	// It is the attributeStatusInfo field of the OCPP 2.0.1 SetVariableResultType. It is not validated.
+	StatusInfo *types.StatusInfo `json:"attributeStatusInfo,omitempty" validate:"-"`
 }
 
 // The field definition of the SetVariables request payload sent by the CSMS to the Charging Station.
