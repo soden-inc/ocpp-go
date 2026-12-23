@@ -31,7 +31,7 @@ func isValidRequestStartStopStatus(fl validator.FieldLevel) bool {
 
 // The field definition of the RequestStartTransaction request payload sent by the CSMS to the Charging Station.
 type RequestStartTransactionRequest struct {
-	EvseID          *int                   `json:"evseId,omitempty" validate:"omitempty,gt=0"`
+	EvseID          *int                   `json:"evseId,omitempty" validate:"omitempty,gte=0"`
 	RemoteStartID   int                    `json:"remoteStartId" validate:"gte=0"`
 	IDToken         types.IdToken          `json:"idToken"`
 	ChargingProfile *types.ChargingProfile `json:"chargingProfile,omitempty"`

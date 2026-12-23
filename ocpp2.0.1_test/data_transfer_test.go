@@ -17,7 +17,7 @@ func (suite *OcppV2TestSuite) TestDataTransferRequestValidation() {
 		{data.DataTransferRequest{VendorID: "12345"}, true},
 		{data.DataTransferRequest{VendorID: "12345", MessageID: "6789"}, true},
 		{data.DataTransferRequest{VendorID: "12345", MessageID: "6789", Data: "mockData"}, true},
-		{data.DataTransferRequest{}, false},
+		{data.DataTransferRequest{}, true}, // valid by the OCPP 2.0.1 schema
 		{data.DataTransferRequest{VendorID: ">255............................................................................................................................................................................................................................................................"}, false},
 		{data.DataTransferRequest{VendorID: "12345", MessageID: ">50................................................"}, false},
 	}

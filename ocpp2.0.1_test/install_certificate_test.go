@@ -20,7 +20,7 @@ func (suite *OcppV2TestSuite) TestInstallCertificateRequestValidation() {
 		{iso15118.InstallCertificateRequest{CertificateType: types.CSOSubCA2, Certificate: "0xdeadbeef"}, true},
 		{iso15118.InstallCertificateRequest{CertificateType: types.CSMSRootCertificate, Certificate: "0xdeadbeef"}, true},
 		{iso15118.InstallCertificateRequest{CertificateType: types.ManufacturerRootCertificate, Certificate: "0xdeadbeef"}, true},
-		{iso15118.InstallCertificateRequest{CertificateType: types.ManufacturerRootCertificate}, false},
+		{iso15118.InstallCertificateRequest{CertificateType: types.ManufacturerRootCertificate}, true}, // valid by the OCPP 2.0.1 schema
 		{iso15118.InstallCertificateRequest{Certificate: "0xdeadbeef"}, false},
 		{iso15118.InstallCertificateRequest{}, false},
 		{iso15118.InstallCertificateRequest{CertificateType: "invalidCertificateUse", Certificate: "0xdeadbeef"}, false},

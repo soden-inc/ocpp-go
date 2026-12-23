@@ -128,7 +128,7 @@ func isValidReason(fl validator.FieldLevel) bool {
 
 // Contains transaction specific information.
 type Transaction struct {
-	TransactionID     string        `json:"transactionId" validate:"required,max=36"`
+	TransactionID     string        `json:"transactionId" validate:"max=36"`
 	ChargingState     ChargingState `json:"chargingState,omitempty" validate:"omitempty,chargingState"`
 	TimeSpentCharging *int          `json:"timeSpentCharging,omitempty" validate:"omitempty"` // Contains the total time that energy flowed from EVSE to EV during the transaction (in seconds).
 	StoppedReason     Reason        `json:"stoppedReason,omitempty" validate:"omitempty,stoppedReason"`

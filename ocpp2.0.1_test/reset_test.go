@@ -33,7 +33,7 @@ func (suite *OcppV2TestSuite) TestResetResponseValidation() {
 		{provisioning.ResetResponse{Status: provisioning.ResetStatusScheduled, StatusInfo: types.NewStatusInfo("200", "")}, true},
 		{provisioning.ResetResponse{Status: provisioning.ResetStatusAccepted}, true},
 		{provisioning.ResetResponse{}, false},
-		{provisioning.ResetResponse{Status: provisioning.ResetStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, false},
+		{provisioning.ResetResponse{Status: provisioning.ResetStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, true}, // valid by the OCPP 2.0.1 schema
 		{provisioning.ResetResponse{Status: "invalidResetStatus", StatusInfo: types.NewStatusInfo("200", "")}, false},
 	}
 	ExecuteGenericTestTable(t, confirmationTable)

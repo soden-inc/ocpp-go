@@ -40,7 +40,7 @@ func (suite *OcppV2TestSuite) TestReserveNowConfirmationValidation() {
 		{reservation.ReserveNowResponse{Status: reservation.ReserveNowStatusAccepted}, true},
 		{reservation.ReserveNowResponse{}, false},
 		{reservation.ReserveNowResponse{Status: "invalidReserveNowStatus"}, false},
-		{reservation.ReserveNowResponse{Status: reservation.ReserveNowStatusAccepted, StatusInfo: &types.StatusInfo{}}, false},
+		{reservation.ReserveNowResponse{Status: reservation.ReserveNowStatusAccepted, StatusInfo: &types.StatusInfo{}}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
 }

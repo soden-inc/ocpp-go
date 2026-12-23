@@ -87,8 +87,8 @@ func isValidIdToken(sl validator.StructLevel) {
 }
 
 type AdditionalInfo struct {
-	AdditionalIdToken string `json:"additionalIdToken" validate:"required,max=36"`
-	Type              string `json:"type" validate:"required,max=50"`
+	AdditionalIdToken string `json:"additionalIdToken" validate:"max=36"`
+	Type              string `json:"type" validate:"max=50"`
 }
 
 type IdToken struct {
@@ -157,18 +157,18 @@ func isValidHashAlgorithmType(fl validator.FieldLevel) bool {
 // OCSPRequestDataType
 type OCSPRequestDataType struct {
 	HashAlgorithm  HashAlgorithmType `json:"hashAlgorithm" validate:"required,hashAlgorithm"`
-	IssuerNameHash string            `json:"issuerNameHash" validate:"required,max=128"`
-	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"required,max=128"`
-	SerialNumber   string            `json:"serialNumber" validate:"required,max=40"`
+	IssuerNameHash string            `json:"issuerNameHash" validate:"max=128"`
+	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"max=128"`
+	SerialNumber   string            `json:"serialNumber" validate:"max=40"`
 	ResponderURL   string            `json:"responderURL,omitempty" validate:"max=512"`
 }
 
 // CertificateHashDataType
 type CertificateHashData struct {
 	HashAlgorithm  HashAlgorithmType `json:"hashAlgorithm" validate:"required,hashAlgorithm"`
-	IssuerNameHash string            `json:"issuerNameHash" validate:"required,max=128"`
-	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"required,max=128"`
-	SerialNumber   string            `json:"serialNumber" validate:"required,max=40"`
+	IssuerNameHash string            `json:"issuerNameHash" validate:"max=128"`
+	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"max=128"`
+	SerialNumber   string            `json:"serialNumber" validate:"max=40"`
 }
 
 // CertificateHashDataChain
@@ -263,7 +263,7 @@ func isValidMessageFormatType(fl validator.FieldLevel) bool {
 type MessageContent struct {
 	Format   MessageFormatType `json:"format" validate:"required,messageFormat"`
 	Language string            `json:"language,omitempty" validate:"max=8"`
-	Content  string            `json:"content" validate:"required,max=512"`
+	Content  string            `json:"content" validate:"max=512"`
 }
 
 type GroupIdToken struct {
@@ -299,7 +299,7 @@ func NewIdTokenInfo(status AuthorizationStatus) *IdTokenInfo {
 
 // StatusInfo is an element providing more information about the message status.
 type StatusInfo struct {
-	ReasonCode     string `json:"reasonCode" validate:"required,max=20"`                 // A predefined code for the reason why the status is returned in this response. The string is case- insensitive.
+	ReasonCode     string `json:"reasonCode" validate:"max=20"`                          // A predefined code for the reason why the status is returned in this response. The string is case- insensitive.
 	AdditionalInfo string `json:"additionalInfo,omitempty" validate:"omitempty,max=512"` // Additional text to provide detailed information.
 }
 
@@ -317,14 +317,14 @@ type EVSE struct {
 
 // Component represents a physical or logical component.
 type Component struct {
-	Name     string `json:"name" validate:"required,max=50"`                // Name of the component. Name should be taken from the list of standardized component names whenever possible. Case Insensitive. strongly advised to use Camel Case.
+	Name     string `json:"name" validate:"max=50"`                         // Name of the component. Name should be taken from the list of standardized component names whenever possible. Case Insensitive. strongly advised to use Camel Case.
 	Instance string `json:"instance,omitempty" validate:"omitempty,max=50"` // Name of instance in case the component exists as multiple instances. Case Insensitive. strongly advised to use Camel Case.
 	EVSE     *EVSE  `json:"evse,omitempty" validate:"omitempty"`            // Specifies the EVSE when component is located at EVSE level, also specifies the connector when component is located at Connector level.
 }
 
 // Variable is a reference key to a component-variable.
 type Variable struct {
-	Name     string `json:"name" validate:"required,max=50"`                // Name of the variable. Name should be taken from the list of standardized variable names whenever possible. Case Insensitive. strongly advised to use Camel Case.
+	Name     string `json:"name" validate:"max=50"`                         // Name of the variable. Name should be taken from the list of standardized variable names whenever possible. Case Insensitive. strongly advised to use Camel Case.
 	Instance string `json:"instance,omitempty" validate:"omitempty,max=50"` // Name of instance in case the variable exists as multiple instances. Case Insensitive. strongly advised to use Camel Case.
 }
 
@@ -709,10 +709,10 @@ func isValidEncodingMethod(fl validator.FieldLevel) bool {
 }
 
 type SignedMeterValue struct {
-	SignedMeterData string `json:"signedMeterData" validate:"required,max=2500"` // Base64 encoded, contains the signed data which might contain more then just the meter value. It can contain information like timestamps, reference to a customer etc.
-	SigningMethod   string `json:"signingMethod" validate:"required,max=50"`     // Method used to create the digital signature.
-	EncodingMethod  string `json:"encodingMethod" validate:"required,max=50"`    // Method used to encode the meter values before applying the digital signature algorithm.
-	PublicKey       string `json:"publicKey" validate:"required,max=2500"`       // Base64 encoded, sending depends on configuration variable PublicKeyWithSignedMeterValue.
+	SignedMeterData string `json:"signedMeterData" validate:"max=2500"` // Base64 encoded, contains the signed data which might contain more then just the meter value. It can contain information like timestamps, reference to a customer etc.
+	SigningMethod   string `json:"signingMethod" validate:"max=50"`     // Method used to create the digital signature.
+	EncodingMethod  string `json:"encodingMethod" validate:"max=50"`    // Method used to encode the meter values before applying the digital signature algorithm.
+	PublicKey       string `json:"publicKey" validate:"max=2500"`       // Base64 encoded, sending depends on configuration variable PublicKeyWithSignedMeterValue.
 }
 
 type SampledValue struct {

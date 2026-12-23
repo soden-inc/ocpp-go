@@ -39,7 +39,7 @@ func isValidUpdateFirmwareStatus(fl validator.FieldLevel) bool {
 
 // Represents a copy of the firmware that can be loaded/updated on the Charging Station.
 type Firmware struct {
-	Location           string          `json:"location" validate:"required,max=512,uri"`         // URI defining the origin of the firmware.
+	Location           string          `json:"location" validate:"max=512"`                      // URI defining the origin of the firmware.
 	RetrieveDateTime   *types.DateTime `json:"retrieveDateTime" validate:"required"`             // Date and time at which the firmware shall be retrieved.
 	InstallDateTime    *types.DateTime `json:"installDateTime,omitempty" validate:"omitempty"`   // Date and time at which the firmware shall be installed.
 	SigningCertificate string          `json:"signingCertificate,omitempty" validate:"max=5500"` // Certificate with which the firmware was signed. PEM encoded X.509 certificate.

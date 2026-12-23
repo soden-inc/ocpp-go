@@ -40,7 +40,7 @@ func (suite *OcppV2TestSuite) TestNotifyEVChargingNeedsRequestValidation() {
 		{smartcharging.NotifyEVChargingNeedsRequest{EvseID: 1, ChargingNeeds: smartcharging.ChargingNeeds{RequestedEnergyTransfer: smartcharging.EnergyTransferModeAC3Phase}}, true},
 		{smartcharging.NotifyEVChargingNeedsRequest{EvseID: 1, ChargingNeeds: smartcharging.ChargingNeeds{RequestedEnergyTransfer: smartcharging.EnergyTransferModeAC3Phase, ACChargingParameters: nil}}, true},
 		{smartcharging.NotifyEVChargingNeedsRequest{EvseID: 1, ChargingNeeds: smartcharging.ChargingNeeds{RequestedEnergyTransfer: smartcharging.EnergyTransferModeDC, DCChargingParameters: nil}}, true},
-		{smartcharging.NotifyEVChargingNeedsRequest{ChargingNeeds: chargingNeeds}, false},
+		{smartcharging.NotifyEVChargingNeedsRequest{ChargingNeeds: chargingNeeds}, true}, // valid by the OCPP 2.0.1 schema
 		{smartcharging.NotifyEVChargingNeedsRequest{EvseID: 1}, false},
 		{smartcharging.NotifyEVChargingNeedsRequest{}, false},
 		{smartcharging.NotifyEVChargingNeedsRequest{MaxScheduleTuples: newInt(-1), EvseID: 1, ChargingNeeds: chargingNeeds}, false},
@@ -94,7 +94,7 @@ func (suite *OcppV2TestSuite) TestNotifyEVChargingNeedsConfirmationValidation() 
 		{smartcharging.NotifyEVChargingNeedsResponse{Status: smartcharging.EVChargingNeedsStatusProcessing}, true},
 		{smartcharging.NotifyEVChargingNeedsResponse{}, false},
 		{smartcharging.NotifyEVChargingNeedsResponse{Status: "invalidStatus"}, false},
-		{smartcharging.NotifyEVChargingNeedsResponse{Status: smartcharging.EVChargingNeedsStatusAccepted, StatusInfo: types.NewStatusInfo("", "invalidStatusInfo")}, false},
+		{smartcharging.NotifyEVChargingNeedsResponse{Status: smartcharging.EVChargingNeedsStatusAccepted, StatusInfo: types.NewStatusInfo("", "invalidStatusInfo")}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, responseTable)
 }

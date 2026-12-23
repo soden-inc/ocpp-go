@@ -12,7 +12,7 @@ const RequestStopTransactionFeatureName = "RequestStopTransaction"
 
 // The field definition of the RequestStopTransaction request payload sent by the CSMS to the Charging Station.
 type RequestStopTransactionRequest struct {
-	TransactionID string `json:"transactionId" validate:"required,max=36"`
+	TransactionID string `json:"transactionId" validate:"max=36"`
 }
 
 // This field definition of the RequestStopTransaction response payload, sent by the Charging Station to the CSMS in response to a RequestStopTransactionRequest.

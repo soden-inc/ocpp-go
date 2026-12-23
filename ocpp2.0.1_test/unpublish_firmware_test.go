@@ -15,7 +15,7 @@ func (suite *OcppV2TestSuite) TestUnpublishFirmwareRequestValidation() {
 	t := suite.T()
 	var requestTable = []GenericTestEntry{
 		{firmware.UnpublishFirmwareRequest{Checksum: "deadc0de"}, true},
-		{firmware.UnpublishFirmwareRequest{}, false},
+		{firmware.UnpublishFirmwareRequest{}, true}, // valid by the OCPP 2.0.1 schema
 		{firmware.UnpublishFirmwareRequest{Checksum: ">32.............................."}, false},
 	}
 	ExecuteGenericTestTable(t, requestTable)

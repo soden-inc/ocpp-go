@@ -34,7 +34,7 @@ func isValidInstallCertificateStatus(fl validator.FieldLevel) bool {
 // The field definition of the InstallCertificate request payload sent by the CSMS to the Charging Station.
 type InstallCertificateRequest struct {
 	CertificateType types.CertificateUse `json:"certificateType" validate:"required,certificateUse"` // Indicates the certificate type that is sent.
-	Certificate     string               `json:"certificate" validate:"required,max=5500"`           // A PEM encoded X.509 certificate.
+	Certificate     string               `json:"certificate" validate:"max=5500"`                    // A PEM encoded X.509 certificate.
 }
 
 // This field definition of the InstallCertificate response payload, sent by the Charging Station to the CSMS in response to a InstallCertificateRequest.

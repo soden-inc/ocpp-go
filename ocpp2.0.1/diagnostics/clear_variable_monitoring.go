@@ -31,7 +31,7 @@ func isValidClearMonitoringStatus(fl validator.FieldLevel) bool {
 }
 
 type ClearMonitoringResult struct {
-	ID     int                   `json:"id" validate:"required,gte=0"`
+	ID     int                   `json:"id" validate:"gte=0"`
 	Status ClearMonitoringStatus `json:"status" validate:"required,clearMonitoringStatus"`
 }
 

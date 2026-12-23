@@ -29,7 +29,7 @@ func (suite *OcppV2TestSuite) TestCancelReservationConfirmationValidation() {
 		{reservation.CancelReservationResponse{Status: reservation.CancelReservationStatusAccepted}, true},
 		{reservation.CancelReservationResponse{Status: "invalidCancelReservationStatus"}, false},
 		{reservation.CancelReservationResponse{}, false},
-		{reservation.CancelReservationResponse{Status: reservation.CancelReservationStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, false},
+		{reservation.CancelReservationResponse{Status: reservation.CancelReservationStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
 }

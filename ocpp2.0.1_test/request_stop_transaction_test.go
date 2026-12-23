@@ -16,7 +16,7 @@ func (suite *OcppV2TestSuite) TestRequestStopTransactionRequestValidation() {
 	t := suite.T()
 	var requestTable = []GenericTestEntry{
 		{remotecontrol.RequestStopTransactionRequest{TransactionID: "12345"}, true},
-		{remotecontrol.RequestStopTransactionRequest{}, false},
+		{remotecontrol.RequestStopTransactionRequest{}, true}, // valid by the OCPP 2.0.1 schema
 		{remotecontrol.RequestStopTransactionRequest{TransactionID: ">36.................................."}, false},
 	}
 	ExecuteGenericTestTable(t, requestTable)
@@ -30,7 +30,7 @@ func (suite *OcppV2TestSuite) TestRequestStopTransactionConfirmationValidation()
 		{remotecontrol.RequestStopTransactionResponse{Status: remotecontrol.RequestStartStopStatusRejected}, true},
 		{remotecontrol.RequestStopTransactionResponse{}, false},
 		{remotecontrol.RequestStopTransactionResponse{Status: "invalidRequestStartStopStatus", StatusInfo: &types.StatusInfo{ReasonCode: "200"}}, false},
-		{remotecontrol.RequestStopTransactionResponse{Status: remotecontrol.RequestStartStopStatusAccepted, StatusInfo: &types.StatusInfo{}}, false},
+		{remotecontrol.RequestStopTransactionResponse{Status: remotecontrol.RequestStartStopStatusAccepted, StatusInfo: &types.StatusInfo{}}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
 }

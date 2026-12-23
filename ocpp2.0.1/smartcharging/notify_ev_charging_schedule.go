@@ -13,7 +13,7 @@ const NotifyEVChargingScheduleFeatureName = "NotifyEVChargingSchedule"
 // The field definition of the NotifyEVChargingSchedule request payload sent by the Charging Station to the CSMS.
 type NotifyEVChargingScheduleRequest struct {
 	TimeBase         *types.DateTime        `json:"timeBase" validate:"required"`
-	EvseID           int                    `json:"evseId" validate:"gt=0"`
+	EvseID           int                    `json:"evseId" validate:"gte=0"`
 	ChargingSchedule types.ChargingSchedule `json:"chargingSchedule" validate:"required,dive"`
 }
 

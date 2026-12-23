@@ -42,7 +42,7 @@ func (suite *OcppV2TestSuite) TestSendLocalListResponseValidation() {
 		{localauth.SendLocalListResponse{Status: localauth.SendLocalListStatusAccepted}, true},
 		{localauth.SendLocalListResponse{}, false},
 		{localauth.SendLocalListResponse{Status: "invalidStatus", StatusInfo: types.NewStatusInfo("200", "")}, false},
-		{localauth.SendLocalListResponse{Status: localauth.SendLocalListStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, false},
+		{localauth.SendLocalListResponse{Status: localauth.SendLocalListStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
 }

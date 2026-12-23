@@ -15,9 +15,9 @@ func (suite *OcppV2TestSuite) TestCostUpdatedRequestValidation() {
 	t := suite.T()
 	var requestTable = []GenericTestEntry{
 		{tariffcost.CostUpdatedRequest{TotalCost: 24.6, TransactionID: "1234"}, true},
-		{tariffcost.CostUpdatedRequest{TotalCost: 24.6}, false},
-		{tariffcost.CostUpdatedRequest{TransactionID: "1234"}, false},
-		{tariffcost.CostUpdatedRequest{}, false},
+		{tariffcost.CostUpdatedRequest{TotalCost: 24.6}, true},       // valid by the OCPP 2.0.1 schema
+		{tariffcost.CostUpdatedRequest{TransactionID: "1234"}, true}, // valid by the OCPP 2.0.1 schema
+		{tariffcost.CostUpdatedRequest{}, true},                      // valid by the OCPP 2.0.1 schema
 		{tariffcost.CostUpdatedRequest{TotalCost: 24.6, TransactionID: ">36.................................."}, false},
 	}
 	ExecuteGenericTestTable(t, requestTable)

@@ -25,7 +25,7 @@ func (suite *OcppV2TestSuite) TestNotifyEVChargingScheduleRequestValidation() {
 		// {ChargingRateUnit: "invalidStruct"}
 		{smartcharging.NotifyEVChargingScheduleRequest{TimeBase: types.NewDateTime(time.Now()), EvseID: 1, ChargingSchedule: chargingSchedule}, true},
 		{smartcharging.NotifyEVChargingScheduleRequest{TimeBase: types.NewDateTime(time.Now()), EvseID: 1}, false},
-		{smartcharging.NotifyEVChargingScheduleRequest{TimeBase: types.NewDateTime(time.Now()), ChargingSchedule: chargingSchedule}, false},
+		{smartcharging.NotifyEVChargingScheduleRequest{TimeBase: types.NewDateTime(time.Now()), ChargingSchedule: chargingSchedule}, true}, // valid by the OCPP 2.0.1 schema
 		{smartcharging.NotifyEVChargingScheduleRequest{EvseID: 1}, false},
 		{smartcharging.NotifyEVChargingScheduleRequest{}, false},
 		{smartcharging.NotifyEVChargingScheduleRequest{TimeBase: types.NewDateTime(time.Now()), EvseID: -1, ChargingSchedule: chargingSchedule}, false},
@@ -42,7 +42,7 @@ func (suite *OcppV2TestSuite) TestNotifyEVChargingScheduleResponseValidation() {
 		{smartcharging.NotifyEVChargingScheduleResponse{Status: types.GenericStatusAccepted}, true},
 		{smartcharging.NotifyEVChargingScheduleResponse{}, false},
 		{smartcharging.NotifyEVChargingScheduleResponse{Status: "invalidStatus"}, false},
-		{smartcharging.NotifyEVChargingScheduleResponse{Status: types.GenericStatusAccepted, StatusInfo: types.NewStatusInfo("", "invalidStatusInfo")}, false},
+		{smartcharging.NotifyEVChargingScheduleResponse{Status: types.GenericStatusAccepted, StatusInfo: types.NewStatusInfo("", "invalidStatusInfo")}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, responseTable)
 }

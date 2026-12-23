@@ -10,8 +10,8 @@ const CostUpdatedFeatureName = "CostUpdated"
 
 // The field definition of the CostUpdated request payload sent by the CSMS to the Charging Station.
 type CostUpdatedRequest struct {
-	TotalCost     float64 `json:"totalCost" validate:"required"`
-	TransactionID string  `json:"transactionId" validate:"required,max=36"`
+	TotalCost     float64 `json:"totalCost"`
+	TransactionID string  `json:"transactionId" validate:"max=36"`
 }
 
 // This field definition of the CostUpdated response payload, sent by the Charging Station to the CSMS in response to a CostUpdatedRequest.

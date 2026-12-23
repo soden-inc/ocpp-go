@@ -80,7 +80,7 @@ type ChargingNeeds struct {
 // The field definition of the NotifyEVChargingNeeds request payload sent by the Charging Station to the CSMS.
 type NotifyEVChargingNeedsRequest struct {
 	MaxScheduleTuples *int          `json:"maxScheduleTuples,omitempty" validate:"omitempty,gte=0"`
-	EvseID            int           `json:"evseId" validate:"gt=0"`
+	EvseID            int           `json:"evseId" validate:"gte=0"`
 	ChargingNeeds     ChargingNeeds `json:"chargingNeeds" validate:"required"`
 }
 

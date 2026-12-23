@@ -32,7 +32,7 @@ func isValidCertificateSignedStatus(fl validator.FieldLevel) bool {
 
 // The field definition of the CertificateSignedRequest PDU sent by the CSMS to the Charging Station.
 type CertificateSignedRequest struct {
-	CertificateChain  string                      `json:"certificateChain" validate:"required,max=10000"`
+	CertificateChain  string                      `json:"certificateChain" validate:"max=10000"`
 	TypeOfCertificate types.CertificateSigningUse `json:"certificateType,omitempty" validate:"omitempty,certificateSigningUse"`
 }
 

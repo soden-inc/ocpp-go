@@ -33,7 +33,7 @@ func isValidUnpublishFirmwareStatus(fl validator.FieldLevel) bool {
 
 // The field definition of the UnpublishFirmware request payload sent by the CSMS to the Charging Station.
 type UnpublishFirmwareRequest struct {
-	Checksum string `json:"checksum" validate:"required,max=32"` // The MD5 checksum over the entire firmware file as a hexadecimal string of length 32.
+	Checksum string `json:"checksum" validate:"max=32"` // The MD5 checksum over the entire firmware file as a hexadecimal string of length 32.
 }
 
 // This field definition of the UnpublishFirmware response payload, sent by the Charging Station to the CSMS in response to a UnpublishFirmwareRequest.

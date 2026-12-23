@@ -12,9 +12,9 @@ const PublishFirmwareFeatureName = "PublishFirmware"
 
 // The field definition of the PublishFirmware request payload sent by the CSMS to the Charging Station.
 type PublishFirmwareRequest struct {
-	Location      string `json:"location" validate:"required,max=512"`               // This contains a string containing a URI pointing to a location from which to retrieve the firmware.
+	Location      string `json:"location" validate:"max=512"`                        // This contains a string containing a URI pointing to a location from which to retrieve the firmware.
 	Retries       *int   `json:"retries,omitempty" validate:"omitempty,gte=0"`       // This specifies how many times Charging Station must try to download the firmware before giving up. If this field is not present, it is left to Charging Station to decide how many times it wants to retry.
-	Checksum      string `json:"checksum" validate:"required,max=32"`                // The MD5 checksum over the entire firmware file as a hexadecimal string of length 32.
+	Checksum      string `json:"checksum" validate:"max=32"`                         // The MD5 checksum over the entire firmware file as a hexadecimal string of length 32.
 	RequestID     int    `json:"requestId" validate:"gte=0"`                         // The Id of the request.
 	RetryInterval *int   `json:"retryInterval,omitempty" validate:"omitempty,gte=0"` // The interval in seconds after which a retry may be attempted. If this field is not present, it is left to Charging Station to decide how long to wait between attempts.
 }
