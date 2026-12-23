@@ -134,8 +134,14 @@ type serverState struct {
 
 // Creates a simple struct implementing ServerState, to be used by server dispatchers.
 //
-// If no mutex is passed, then atomic access to the data struct is not guaranteed, and race conditions may arise.
+// The mutex guards the state; pass the mutex of the dispatcher that owns the state, or
+// nil to have the state use a mutex of its own.
 func NewServerState(m *sync.RWMutex) ServerState {
+	if m == nil {
+		// Without a lock, messages from different clients write the map concurrently,
+		// which is a fatal error.
+		m = &sync.RWMutex{}
+	}
 	return &serverState{
 		pendingRequestState: map[string]ClientState{},
 		mutex:               m,

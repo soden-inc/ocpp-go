@@ -3,6 +3,8 @@ package ocppj_test
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -549,4 +551,35 @@ func TestServerInvalidResponseCompletesRequest(t *testing.T) {
 	}
 	eventually(t, "second request written", func() bool { return len(s.ws.calls("cp")) == 2 })
 	require.Less(t, time.Since(start), timeout/2, "the next request waited for the timeout of an answered request")
+}
+
+type wrappedServerDispatcher struct{ ocppj.ServerDispatcher }
+
+// A server built with a dispatcher other than the default one gets a pending-request
+// state of its own, which must still be safe for messages from many clients at once.
+func TestServerWithCustomDispatcherHasSynchronizedState(t *testing.T) {
+	if os.Getenv("OCPPJ_TEST_CHILD") != "custom-dispatcher" {
+		// A concurrent map write is fatal and cannot be recovered, so run in a child process.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestServerWithCustomDispatcherHasSynchronizedState$")
+		cmd.Env = append(os.Environ(), "OCPPJ_TEST_CHILD=custom-dispatcher")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "child process failed:\n%s", out)
+		return
+	}
+	wsServer := newMemWsServer()
+	dispatcher := wrappedServerDispatcher{ocppj.NewDefaultServerDispatcher(ocppj.NewFIFOQueueMap(0))}
+	server := ocppj.NewServer(wsServer, dispatcher, nil, ocpp.NewProfile("mock", &MockFeature{}))
+	server.Start(0, "/")
+	defer server.Stop()
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_ = wsServer.deliver(fmt.Sprintf("cp%d-%d", i, j), `[3,"1234",{}]`)
+			}
+		}(i)
+	}
+	wg.Wait()
 }
