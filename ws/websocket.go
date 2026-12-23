@@ -142,6 +142,15 @@ type WebSocket struct {
 	// closed is set (under sendMutex) once the connection's channels have
 	// been closed.
 	closed bool
+	// Server side only. ready is closed once the new-client handler for this
+	// connection has returned. handlerMutex is held while the message handler
+	// runs; ended is set under it when the connection is reported as
+	// disconnected, after which no message is delivered any more.
+	// disconnectOnce makes that report happen exactly once.
+	ready          chan struct{}
+	handlerMutex   sync.Mutex
+	ended          bool
+	disconnectOnce sync.Once
 }
 
 // Retrieves the unique Identifier of the websocket (typically, the URL suffix).
@@ -651,6 +660,7 @@ out:
 		forceCloseC:        make(chan error, 1),
 		pingMessage:        make(chan []byte, 1),
 		tlsConnectionState: r.TLS,
+		ready:              make(chan struct{}),
 	}
 	log.Debugf("upgraded websocket connection for %s from %s", id, conn.RemoteAddr().String())
 	// If unsupported subprotocol, terminate the connection immediately
@@ -693,20 +703,41 @@ out:
 			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "replaced by a new connection with the same ID"),
 			time.Now().Add(server.timeoutConfig.WriteWait))
 		_ = oldWs.connection.Close()
-		// Notify the application of the old connection's termination BEFORE
-		// the new-client handler below, preserving the disconnect → connect
-		// order the application layer expects.
-		if server.disconnectedHandler != nil {
-			server.disconnectedHandler(oldWs)
-		}
 	}
-	// Read and write routines are started in separate goroutines and function will return immediately
+	// Whether the old connection was replaced here or is still being cleaned
+	// up after it closed on its own (its entry stays in the map until its
+	// disconnected handler returned), its disconnected handler completes
+	// before the new-client handler below runs.
+	if exists {
+		server.notifyDisconnected(oldWs)
+	}
 	go server.writePump(&ws)
-	go server.readPump(&ws)
+	// The read pump starts only after the new-client handler returned, so the
+	// application hears about a connection before any of its messages.
+	defer func() {
+		close(ws.ready)
+		go server.readPump(&ws)
+	}()
 	if server.newClientHandler != nil {
 		var channel Channel = &ws
 		server.newClientHandler(channel)
 	}
+}
+
+// notifyDisconnected invokes the disconnected handler for ws exactly once. The
+// call waits until the new-client handler for ws has returned and until a
+// message handler running for ws has returned; no message of ws is delivered
+// afterwards. Concurrent callers return once the handler has completed.
+func (server *Server) notifyDisconnected(ws *WebSocket) {
+	ws.disconnectOnce.Do(func() {
+		<-ws.ready
+		ws.handlerMutex.Lock()
+		ws.ended = true
+		ws.handlerMutex.Unlock()
+		if server.disconnectedHandler != nil {
+			server.disconnectedHandler(ws)
+		}
+	})
 }
 
 func (server *Server) getReadTimeout() time.Time {
@@ -773,7 +804,16 @@ func (server *Server) readPump(ws *WebSocket) {
 // handleMessage invokes the message handler. A panic in the handler is
 // recovered and returned as an error, so that it affects only the connection
 // whose message was being handled rather than the whole process.
+//
+// Messages that arrive after the connection was reported as disconnected are
+// dropped.
 func (server *Server) handleMessage(ws *WebSocket, message []byte) (panicked bool, err error) {
+	ws.handlerMutex.Lock()
+	defer ws.handlerMutex.Unlock()
+	if ws.ended {
+		log.Debugf("dropping message from %s received after its disconnection", ws.ID())
+		return false, nil
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			log.Errorf("message handler panicked for %s: %v\n%s", ws.ID(), r, debug.Stack())
@@ -844,30 +884,34 @@ func (server *Server) writePump(ws *WebSocket) {
 // From this moment onwards, no new messages may be sent.
 func (server *Server) cleanupConnection(ws *WebSocket) {
 	_ = ws.connection.Close()
-	server.connMutex.Lock()
 	ws.sendMutex.Lock()
 	ws.closed = true
 	close(ws.outQueue)
 	close(ws.closeC)
 	ws.sendMutex.Unlock()
-	// Pointer guard: only delete the map entry if it still belongs to THIS
-	// connection. Under the last-wins policy a newer connection may have taken
-	// over the id, and a late cleanup of the replaced connection must not
-	// remove (or notify a disconnect for) the newer one — the takeover path in
-	// wsHandler already invoked the disconnected handler for it.
+	server.connMutex.RLock()
 	replaced := server.connections[ws.id] != ws
-	if !replaced {
+	server.connMutex.RUnlock()
+	if replaced {
+		log.Infof("closed stale connection to %s (id taken over by a newer connection)", ws.ID())
+	} else {
+		log.Infof("closed connection to %s", ws.ID())
+	}
+	// The entry stays in the map until the disconnected handler returned: a
+	// connection with the same id arriving meanwhile takes the replacement
+	// path and waits for it, so the application sees the disconnect of this
+	// connection before the connect of the next one. Under the last-wins
+	// policy the takeover path may already have run the handler; it runs
+	// once either way.
+	server.notifyDisconnected(ws)
+	// Pointer guard: only delete the map entry if it still belongs to THIS
+	// connection. A newer connection may have taken over the id, and a late
+	// cleanup of the replaced connection must not remove the newer one.
+	server.connMutex.Lock()
+	if server.connections[ws.id] == ws {
 		delete(server.connections, ws.id)
 	}
 	server.connMutex.Unlock()
-	if replaced {
-		log.Infof("closed stale connection to %s (id taken over by a newer connection)", ws.ID())
-		return
-	}
-	log.Infof("closed connection to %s", ws.ID())
-	if server.disconnectedHandler != nil {
-		server.disconnectedHandler(ws)
-	}
 }
 
 // ---------------------- CLIENT ----------------------

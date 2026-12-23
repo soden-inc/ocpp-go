@@ -491,3 +491,200 @@ func TestServerRestartRegistersRouteOnce(t *testing.T) {
 	}))
 	require.Equal(t, 1, routes)
 }
+
+// callbackRecorder records the server callbacks in the order they ran.
+type callbackRecorder struct {
+	mu     sync.Mutex
+	events []string
+	names  map[Channel]string
+}
+
+func (r *callbackRecorder) add(event string, ch Channel) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.names == nil {
+		r.names = map[Channel]string{}
+	}
+	name, ok := r.names[ch]
+	if !ok {
+		name = fmt.Sprintf("%s#%d", ch.ID(), len(r.names)+1)
+		r.names[ch] = name
+	}
+	r.events = append(r.events, event+"("+name+")")
+}
+
+func (r *callbackRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.events...)
+}
+
+// The new-client handler of a connection returns before any of its messages is
+// handled.
+func TestServerNewClientHandlerBeforeMessages(t *testing.T) {
+	s := newTestServer()
+	rec := &callbackRecorder{}
+	s.SetNewClientHandler(func(ws Channel) {
+		rec.add("connect-begin", ws)
+		time.Sleep(200 * time.Millisecond)
+		rec.add("connect-end", ws)
+	})
+	handled := make(chan struct{}, 1)
+	s.SetMessageHandler(func(ws Channel, data []byte) error {
+		rec.add("message", ws)
+		handled <- struct{}{}
+		return nil
+	})
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	require.NoError(t, c.WriteMessage(websocket.TextMessage, []byte("first")))
+	select {
+	case <-handled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("message not handled")
+	}
+	require.Equal(t, []string{"connect-begin(cp1#1)", "connect-end(cp1#1)", "message(cp1#1)"}, rec.snapshot())
+}
+
+// When a connection is replaced by a newer one with the same id, the
+// disconnected handler of the old connection neither runs while one of its
+// messages is being handled nor is followed by further messages of it, and it
+// completes before the new-client handler of the new connection.
+func TestServerReplacedConnectionCallbackOrder(t *testing.T) {
+	s := newTestServer()
+	rec := &callbackRecorder{}
+	firstSeen := make(chan struct{})
+	release := make(chan struct{})
+	s.SetMessageHandler(func(ws Channel, data []byte) error {
+		rec.add("message-begin:"+string(data), ws)
+		if string(data) == "first" {
+			close(firstSeen)
+			<-release // busy while the peer reconnects
+		}
+		rec.add("message-end:"+string(data), ws)
+		return nil
+	})
+	connected := make(chan Channel, 2)
+	s.SetNewClientHandler(func(ws Channel) {
+		rec.add("connect", ws)
+		connected <- ws
+	})
+	s.SetDisconnectedClientHandler(func(ws Channel) { rec.add("disconnect", ws) })
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	a := dialTestServer(t, port, "cp1")
+	defer a.Close()
+	<-connected
+	require.NoError(t, a.WriteMessage(websocket.TextMessage, []byte("first")))
+	require.NoError(t, a.WriteMessage(websocket.TextMessage, []byte("second")))
+	<-firstSeen
+	time.Sleep(50 * time.Millisecond) // "second" is buffered on the old connection
+
+	dialed := make(chan *websocket.Conn, 1)
+	go func() {
+		d := websocket.Dialer{Subprotocols: []string{defaultSubProtocol}, HandshakeTimeout: 5 * time.Second}
+		b, _, err := d.Dial(fmt.Sprintf("ws://127.0.0.1:%d/ws/cp1", port), nil)
+		if err != nil {
+			b = nil
+		}
+		dialed <- b
+	}()
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("new connection never announced")
+	}
+	if b := <-dialed; b != nil {
+		defer b.Close()
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	events := rec.snapshot()
+	index := func(e string) int {
+		for i, ev := range events {
+			if ev == e {
+				return i
+			}
+		}
+		return -1
+	}
+	disconnect := index("disconnect(cp1#1)")
+	require.NotEqual(t, -1, disconnect, "old connection not reported as disconnected: %v", events)
+	require.Greater(t, disconnect, index("message-end:first(cp1#1)"), "disconnect ran while a message was being handled: %v", events)
+	if i := index("message-begin:second(cp1#1)"); i != -1 {
+		require.Less(t, i, disconnect, "message of the old connection handled after its disconnect: %v", events)
+	}
+	require.Less(t, disconnect, index("connect(cp1#2)"), "connect of the new connection before disconnect of the old one: %v", events)
+}
+
+// A connection that closes on its own while a new connection with the same id
+// arrives: the disconnected handler of the old connection completes before the
+// new-client handler of the new one, even though the old connection was not
+// replaced.
+func TestServerDisconnectOfClosedConnectionBeforeConnectOfNext(t *testing.T) {
+	s := newTestServer()
+	rec := &callbackRecorder{}
+	connected := make(chan Channel, 2)
+	s.SetNewClientHandler(func(ws Channel) {
+		rec.add("connect", ws)
+		connected <- ws
+	})
+	inDisconnect := make(chan struct{}, 2)
+	release := make(chan struct{})
+	s.SetDisconnectedClientHandler(func(ws Channel) {
+		rec.add("disconnect-begin", ws)
+		inDisconnect <- struct{}{}
+		<-release // slow application cleanup
+		rec.add("disconnect-end", ws)
+	})
+	port, done := startTestServer(t, s)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		stopWithin(t, s, 5*time.Second)
+		<-done
+	}()
+
+	a := dialTestServer(t, port, "cp1")
+	<-connected
+	_ = a.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	_ = a.Close()
+	select {
+	case <-inDisconnect:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closed connection not reported as disconnected")
+	}
+
+	dialed := make(chan *websocket.Conn, 1)
+	go func() {
+		d := websocket.Dialer{Subprotocols: []string{defaultSubProtocol}, HandshakeTimeout: 5 * time.Second}
+		b, _, err := d.Dial(fmt.Sprintf("ws://127.0.0.1:%d/ws/cp1", port), nil)
+		if err != nil {
+			b = nil
+		}
+		dialed <- b
+	}()
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("new connection never announced")
+	}
+	if b := <-dialed; b != nil {
+		defer b.Close()
+	}
+	require.Equal(t, []string{"connect(cp1#1)", "disconnect-begin(cp1#1)", "disconnect-end(cp1#1)", "connect(cp1#2)"}, rec.snapshot())
+
+	// The new connection is registered and usable.
+	require.NoError(t, s.Write("cp1", []byte("hello")))
+}
