@@ -1,0 +1,196 @@
+package ws
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+)
+
+// freeTestPort returns a TCP port that was free a moment ago.
+func freeTestPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	require.NoError(t, ln.Close())
+	return port
+}
+
+// startTestServer starts the server on a free port and waits until it accepts
+// TCP connections. The returned channel is closed when Start returns.
+func startTestServer(t *testing.T, s *Server) (int, <-chan struct{}) {
+	t.Helper()
+	port := freeTestPort(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Start(port, serverPath)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return port, done
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("server did not start on port %d", port)
+	return 0, nil
+}
+
+func dialTestServer(t *testing.T, port int, id string) *websocket.Conn {
+	t.Helper()
+	d := websocket.Dialer{Subprotocols: []string{defaultSubProtocol}, HandshakeTimeout: 5 * time.Second}
+	c, _, err := d.Dial(fmt.Sprintf("ws://127.0.0.1:%d/ws/%s", port, id), nil)
+	require.NoError(t, err)
+	return c
+}
+
+func newTestServer() *Server {
+	s := NewServer()
+	s.AddSupportedSubprotocol(defaultSubProtocol)
+	return s
+}
+
+// stopWithin calls Stop and fails the test if it does not return in time.
+func stopWithin(t *testing.T, s *Server, d time.Duration) {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(d):
+		t.Fatalf("Stop did not return within %v", d)
+	}
+}
+
+// An application that requested Errors() but does not read it must not stall
+// the read loop of a connection whose messages produce errors.
+func TestServerUnreadErrorsDoNotStallReads(t *testing.T) {
+	s := newTestServer()
+	handled := make(chan string, 64)
+	s.SetMessageHandler(func(ws Channel, data []byte) error {
+		handled <- string(data)
+		if string(data) != "good" {
+			return fmt.Errorf("rejected %s", data)
+		}
+		return nil
+	})
+	_ = s.Errors() // never read
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	for i := 0; i < 100; i++ { // more than the error channel buffers
+		require.NoError(t, c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("bad%d", i))))
+	}
+	require.NoError(t, c.WriteMessage(websocket.TextMessage, []byte("good")))
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case m := <-handled:
+			if m == "good" {
+				return
+			}
+		case <-deadline:
+			t.Fatal("read loop stalled while reporting an error; later message never handled")
+		}
+	}
+}
+
+// Rejected handshakes report an error from the HTTP handler. With nobody
+// reading Errors(), the handlers must still finish, so that Stop returns.
+func TestServerStopReturnsWithUnreadErrors(t *testing.T) {
+	s := newTestServer()
+	var attempts int32
+	s.SetBasicAuthHandler(func(username string, password string) bool {
+		atomic.AddInt32(&attempts, 1)
+		return false
+	})
+	_ = s.Errors() // never read
+	port, done := startTestServer(t, s)
+
+	const n = 3
+	for i := 0; i < n; i++ {
+		go func() {
+			req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/ws/cp1", port), nil)
+			req.SetBasicAuth("cp1", "wrong")
+			// One connection per request: an idle spare connection of a pooling
+			// transport would delay Shutdown on its own.
+			c := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+			resp, err := c.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&attempts) >= n }, 3*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	stopWithin(t, s, 5*time.Second)
+	<-done
+}
+
+// Stop closes the error channel while connections keep reporting errors: no
+// data race on the channel and no send on it after it was closed.
+func TestServerStopWhileReportingErrors(t *testing.T) {
+	s := newTestServer()
+	var calls int32
+	s.SetMessageHandler(func(ws Channel, data []byte) error {
+		atomic.AddInt32(&calls, 1)
+		return fmt.Errorf("rejected")
+	})
+	errC := s.Errors()
+	consumed := make(chan struct{})
+	go func() {
+		defer close(consumed)
+		for range errC {
+			time.Sleep(time.Millisecond) // a consumer slower than the producers
+		}
+	}()
+	port, done := startTestServer(t, s)
+
+	stopFlood := make(chan struct{})
+	flooding := make(chan struct{}, 8)
+	for i := 0; i < 8; i++ {
+		c := dialTestServer(t, port, fmt.Sprintf("cp%d", i))
+		go func(c *websocket.Conn) {
+			defer c.Close()
+			flooding <- struct{}{}
+			for {
+				select {
+				case <-stopFlood:
+					return
+				default:
+				}
+				if c.WriteMessage(websocket.TextMessage, []byte("x")) != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	for i := 0; i < 8; i++ {
+		<-flooding
+	}
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&calls) > 100 }, 3*time.Second, 5*time.Millisecond)
+	stopWithin(t, s, 5*time.Second)
+	<-done
+	close(stopFlood)
+	select {
+	case <-consumed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("error channel was not closed by Stop")
+	}
+	// Let the pumps of the closed connections report their last errors.
+	time.Sleep(200 * time.Millisecond)
+}

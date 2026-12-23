@@ -213,6 +213,9 @@ type WsServer interface {
 	StopConnection(id string, closeError websocket.CloseError) error
 	// Errors returns a channel for error messages. If it doesn't exist it es created.
 	// The channel is closed by the server when stopped.
+	//
+	// Errors are reported without blocking: if the channel's buffer is full, the error is
+	// dropped (it is still logged), so a slow or absent reader never stalls a connection.
 	Errors() <-chan error
 	// Sets a callback function for all incoming messages.
 	// The callbacks accept a Channel and the received data.
@@ -273,6 +276,7 @@ type Server struct {
 	timeoutConfig       ServerTimeoutConfig
 	upgrader            websocket.Upgrader
 	errC                chan error
+	errMutex            sync.Mutex
 	connMutex           sync.RWMutex
 	addr                *net.TCPAddr
 	httpHandler         *mux.Router
@@ -355,16 +359,30 @@ func (server *Server) SetCheckOriginHandler(handler func(r *http.Request) bool) 
 	server.upgrader.CheckOrigin = handler
 }
 
+// Capacity of the channel returned by Errors.
+const errorChannelSize = 32
+
+// error reports err on the error channel, if one was requested. The send never
+// blocks: it is made from connection pumps and HTTP handlers, which must keep
+// running when nobody reads the channel. errMutex orders the send against the
+// close in Stop.
 func (server *Server) error(err error) {
 	log.Error(err)
+	server.errMutex.Lock()
+	defer server.errMutex.Unlock()
 	if server.errC != nil {
-		server.errC <- err
+		select {
+		case server.errC <- err:
+		default:
+		}
 	}
 }
 
 func (server *Server) Errors() <-chan error {
+	server.errMutex.Lock()
+	defer server.errMutex.Unlock()
 	if server.errC == nil {
-		server.errC = make(chan error, 1)
+		server.errC = make(chan error, errorChannelSize)
 	}
 	return server.errC
 }
@@ -422,10 +440,12 @@ func (server *Server) Stop() {
 		server.error(fmt.Errorf("shutdown failed: %w", err))
 	}
 
+	server.errMutex.Lock()
 	if server.errC != nil {
 		close(server.errC)
 		server.errC = nil
 	}
+	server.errMutex.Unlock()
 }
 
 func (server *Server) StopConnection(id string, closeError websocket.CloseError) error {
