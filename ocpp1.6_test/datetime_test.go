@@ -78,3 +78,17 @@ func FuzzDateTime(f *testing.F) {
 		}
 	})
 }
+
+func TestDateTimeFormatConcurrentChange(t *testing.T) {
+	t.Skip("DateTimeFormat is an exported package variable: changing it while messages are parsed or emitted is a data race, " +
+		"which cannot be prevented without changing the variable into an accessor. Set it once, before starting any endpoint.")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		types.DateTimeFormat = time.RFC3339Nano
+	}()
+	var dt types.DateTime
+	_ = json.Unmarshal([]byte(`"2020-01-02T03:04:05Z"`), &dt)
+	<-done
+	types.DateTimeFormat = time.RFC3339
+}
