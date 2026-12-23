@@ -263,3 +263,45 @@ func (suite *OcppV16TestSuite) TestLenientLengthValidation() {
 	assert.Equal(t, 20, fields["Call.Payload.Imsi"].MaxLength)
 	assert.Equal(t, 36, fields["Call.Payload.Imsi"].Length)
 }
+
+func (suite *OcppV16TestSuite) TestStrictIncomingValidation() {
+	t := suite.T()
+	wsId := "test_id"
+	channel := NewMockWebSocket(wsId)
+	coreListener := &MockCentralSystemCoreListener{}
+	coreListener.On("OnStopTransaction", mock.AnythingOfType("string"), mock.Anything).Return(core.NewStopTransactionConfirmation(), nil)
+	coreListener.On("OnStatusNotification", mock.AnythingOfType("string"), mock.Anything).Return(core.NewStatusNotificationConfirmation(), nil)
+	coreListener.On("OnHeartbeat", mock.AnythingOfType("string"), mock.Anything).Return(core.NewHeartbeatConfirmation(types.NewDateTime(time.Now())), nil)
+	suite.centralSystem.SetCoreHandler(coreListener)
+	writeC := make(chan string, 1)
+	suite.mockWsServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.mockWsServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		writeC <- string(args.Get(1).([]byte))
+	})
+	suite.centralSystem.Start(8887, "somePath")
+	missingTransactionId := `[2,"1234","StopTransaction",{"meterStop":100,"timestamp":"2020-01-01T00:00:00Z"}]`
+	// Default: a missing integer reads as zero
+	require.NoError(t, suite.mockWsServer.MessageHandler(channel, []byte(missingTransactionId)))
+	assert.Regexp(t, `^\[3,"1234",`, <-writeC)
+	ocppj.SetStrictIncomingValidation(true)
+	defer ocppj.SetStrictIncomingValidation(false)
+	for _, test := range []struct {
+		message  string
+		expected string
+	}{
+		{missingTransactionId, `[4,"1234","OccurenceConstraintViolation","Field transactionId required but not found for feature StopTransaction",{}]`},
+		{`[2,"1235","StopTransaction",{"transactionId":1,"meterStop":100,"timestamp":"2020-01-01T00:00:00Z","transactionData":[{"timestamp":"2020-01-01T00:00:00Z","sampledValue":[{"unit":"Wh"}]}]}]`, `[4,"1235","OccurenceConstraintViolation","Field transactionData[0].sampledValue[0].value required but not found for feature StopTransaction",{}]`},
+		{`[2,"1236","StatusNotification",{"errorCode":"NoError","status":"Available"}]`, `[4,"1236","OccurenceConstraintViolation","Field connectorId required but not found for feature StatusNotification",{}]`},
+		{`[2,"1237","StatusNotification",{"connectorId":null,"errorCode":"NoError","status":"Available"}]`, `[4,"1237","OccurenceConstraintViolation","Field connectorId required but not found for feature StatusNotification",{}]`},
+		{`[2.5,"1238","Heartbeat",{}]`, `[4,"1238","FormationViolation","Invalid element 2.5 at 0, expected message type (int)",{}]`},
+	} {
+		err := suite.mockWsServer.MessageHandler(channel, []byte(test.message))
+		require.Error(t, err)
+		assert.Equal(t, test.expected, <-writeC)
+	}
+	// Complete messages are accepted
+	require.NoError(t, suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1239","StopTransaction",{"transactionId":0,"meterStop":0,"timestamp":"2020-01-01T00:00:00Z","transactionData":[{"timestamp":"2020-01-01T00:00:00Z","sampledValue":[{"value":"1"}]}]}]`)))
+	assert.Regexp(t, `^\[3,"1239",`, <-writeC)
+	require.NoError(t, suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1240","Heartbeat",null]`)))
+	assert.Regexp(t, `^\[3,"1240",`, <-writeC)
+}

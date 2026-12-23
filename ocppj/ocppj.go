@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
 	"sync/atomic"
@@ -432,6 +433,19 @@ func parseRawJsonConfirmation(raw interface{}, confirmationType reflect.Type) (o
 	return result, nil
 }
 
+// missingRequiredField returns the first required field of the payload type that is absent from the raw payload,
+// if strict incoming validation is enabled.
+func (endpoint *Endpoint) missingRequiredField(rawPayload interface{}, payload interface{}) string {
+	if !strictIncomingValidation() || payload == nil {
+		return ""
+	}
+	if rawPayload == nil {
+		// A null payload is decoded as an empty object
+		rawPayload = map[string]interface{}{}
+	}
+	return missingField(rawPayload, reflect.TypeOf(payload), "")
+}
+
 // validateIncoming validates a CALL or CALLRESULT received from the peer, unless message validation is disabled.
 func (endpoint *Endpoint) validateIncoming(message interface{}, clientID string, messageId string, feature string) *ocpp.Error {
 	if !isValidationEnabled() {
@@ -474,6 +488,9 @@ func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState Cl
 	if !ok {
 		return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 1, expected unique ID (string)", arr[1]), uniqueId)
 	}
+	if strictIncomingValidation() && rawTypeId != math.Trunc(rawTypeId) {
+		return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 0, expected message type (int)", arr[0]), uniqueId)
+	}
 	// Parse message
 	if typeId == CALL {
 		if len(arr) != 4 {
@@ -499,6 +516,9 @@ func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState Cl
 			Action:        action,
 			Payload:       request,
 		}
+		if field := endpoint.missingRequiredField(arr[3], request); field != "" {
+			return nil, ocpp.NewError(endpoint.occurrenceConstraintViolation(), fmt.Sprintf("Field %s required but not found for feature %s", field, action), uniqueId)
+		}
 		if validationErr := endpoint.validateIncoming(call, clientID, uniqueId, action); validationErr != nil {
 			return nil, validationErr
 		}
@@ -521,6 +541,9 @@ func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState Cl
 			MessageTypeId: CALL_RESULT,
 			UniqueId:      uniqueId,
 			Payload:       confirmation,
+		}
+		if field := endpoint.missingRequiredField(arr[2], confirmation); field != "" {
+			return nil, ocpp.NewError(endpoint.occurrenceConstraintViolation(), fmt.Sprintf("Field %s required but not found for feature %s", field, request.GetFeatureName()), uniqueId)
 		}
 		if validationErr := endpoint.validateIncoming(callResult, clientID, uniqueId, request.GetFeatureName()); validationErr != nil {
 			return nil, validationErr

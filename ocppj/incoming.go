@@ -1,9 +1,12 @@
 package ocppj
 
 import (
+	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"gopkg.in/go-playground/validator.v9"
@@ -85,4 +88,120 @@ func tolerateLengthViolations(validationErrors validator.ValidationErrors, clien
 		}
 	}
 	return nil
+}
+
+var strictIncoming int32
+
+// SetStrictIncomingValidation enables or disables additional checks of incoming messages, which the
+// default validation does not perform because devices in the field commonly rely on them being absent:
+//
+//   - every payload field whose JSON tag has no omitempty option is required to be present (and not null)
+//     in an incoming CALL or CALLRESULT. Without this check, a missing integer, number or boolean field
+//     reads as zero or false, and a missing string reads as empty;
+//   - the message type number must be an integer.
+//
+// A message failing a check is rejected like any other invalid message (with an occurrence constraint
+// violation or a format violation). The checks only run while message validation is enabled.
+// Strict incoming validation is disabled by default; the setting applies to all endpoints of the process.
+func SetStrictIncomingValidation(enabled bool) {
+	var v int32
+	if enabled {
+		v = 1
+	}
+	atomic.StoreInt32(&strictIncoming, v)
+}
+
+func strictIncomingValidation() bool {
+	return isValidationEnabled() && atomic.LoadInt32(&strictIncoming) == 1
+}
+
+// missingField returns the path of the first field that the type requires, but that is absent from
+// the decoded JSON value raw. It returns an empty string if no required field is missing.
+// A field is required if its JSON tag has no omitempty option.
+func missingField(raw interface{}, typ reflect.Type, path string) string {
+	for typ.Kind() == reflect.Ptr {
+		typ = typ.Elem()
+	}
+	switch typ.Kind() {
+	case reflect.Struct:
+		obj, ok := raw.(map[string]interface{})
+		if !ok {
+			// Types with their own JSON form, e.g. date-times; decoding has already checked them
+			return ""
+		}
+		return missingStructField(obj, typ, path)
+	case reflect.Slice, reflect.Array:
+		arr, ok := raw.([]interface{})
+		if !ok {
+			return ""
+		}
+		for i, element := range arr {
+			if field := missingField(element, typ.Elem(), fmt.Sprintf("%s[%d]", path, i)); field != "" {
+				return field
+			}
+		}
+	}
+	return ""
+}
+
+func missingStructField(obj map[string]interface{}, typ reflect.Type, path string) string {
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		tag := f.Tag.Get("json")
+		if tag == "-" || (f.PkgPath != "" && !f.Anonymous) {
+			continue
+		}
+		parts := strings.Split(tag, ",")
+		name := parts[0]
+		if name == "" && f.Anonymous {
+			embedded := f.Type
+			for embedded.Kind() == reflect.Ptr {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				if field := missingStructField(obj, embedded, path); field != "" {
+					return field
+				}
+			}
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		omitempty := false
+		for _, option := range parts[1:] {
+			if option == "omitempty" {
+				omitempty = true
+			}
+		}
+		fieldPath := name
+		if path != "" {
+			fieldPath = path + "." + name
+		}
+		value, present := lookupJSONKey(obj, name)
+		if !present || value == nil {
+			if !omitempty {
+				return fieldPath
+			}
+			continue
+		}
+		if field := missingField(value, f.Type, fieldPath); field != "" {
+			return field
+		}
+	}
+	return ""
+}
+
+// lookupJSONKey looks up a key the way encoding/json matches object keys to fields:
+// an exact match first, then a case-insensitive one.
+func lookupJSONKey(obj map[string]interface{}, name string) (interface{}, bool) {
+	if value, ok := obj[name]; ok {
+		return value, true
+	}
+	for key, value := range obj {
+		if strings.EqualFold(key, name) {
+			return value, true
+		}
+	}
+	return nil, false
 }
