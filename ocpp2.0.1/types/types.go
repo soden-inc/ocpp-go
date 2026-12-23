@@ -36,10 +36,15 @@ const (
 	AuthorizationStatusUnknown            AuthorizationStatus = "Unknown"
 )
 
+// authorizationStatusNotAllowedTypeEVSELegacy is the misspelled value that earlier versions of this
+// package sent for AuthorizationStatusNotAllowedTypeEVSE. It is still accepted when validating, so that
+// messages from peers built on those versions keep being accepted.
+const authorizationStatusNotAllowedTypeEVSELegacy AuthorizationStatus = "NotAllowedTypeEVS"
+
 func isValidAuthorizationStatus(fl validator.FieldLevel) bool {
 	status := AuthorizationStatus(fl.Field().String())
 	switch status {
-	case AuthorizationStatusAccepted, AuthorizationStatusBlocked, AuthorizationStatusExpired, AuthorizationStatusInvalid, AuthorizationStatusConcurrentTx, AuthorizationStatusNoCredit, AuthorizationStatusNotAllowedTypeEVSE, AuthorizationStatusNotAtThisLocation, AuthorizationStatusNotAtThisTime, AuthorizationStatusUnknown:
+	case AuthorizationStatusAccepted, AuthorizationStatusBlocked, AuthorizationStatusExpired, AuthorizationStatusInvalid, AuthorizationStatusConcurrentTx, AuthorizationStatusNoCredit, AuthorizationStatusNotAllowedTypeEVSE, AuthorizationStatusNotAtThisLocation, AuthorizationStatusNotAtThisTime, AuthorizationStatusUnknown, authorizationStatusNotAllowedTypeEVSELegacy:
 		return true
 	default:
 		return false

@@ -35,11 +35,19 @@ func (suite *OcppV2TestSuite) TestAuthorizeConfirmationValidation() {
 		{authorization.AuthorizeResponse{CertificateStatus: authorization.CertificateStatusAccepted, IdTokenInfo: types.IdTokenInfo{Status: types.AuthorizationStatusAccepted}}, true},
 		{authorization.AuthorizeResponse{CertificateStatus: authorization.CertificateStatusAccepted, IdTokenInfo: types.IdTokenInfo{Status: types.AuthorizationStatusAccepted}}, true},
 		{authorization.AuthorizeResponse{IdTokenInfo: types.IdTokenInfo{Status: types.AuthorizationStatusAccepted}}, true},
+		{authorization.AuthorizeResponse{IdTokenInfo: types.IdTokenInfo{Status: "NotAllowedTypeEVSE"}}, true},
+		// misspelled value sent by earlier versions of this package, still accepted
+		{authorization.AuthorizeResponse{IdTokenInfo: types.IdTokenInfo{Status: "NotAllowedTypeEVS"}}, true},
 		{authorization.AuthorizeResponse{}, false},
 		{authorization.AuthorizeResponse{CertificateStatus: "invalidCertificateStatus", IdTokenInfo: types.IdTokenInfo{Status: types.AuthorizationStatusAccepted}}, false},
 		{authorization.AuthorizeResponse{CertificateStatus: authorization.CertificateStatusAccepted, IdTokenInfo: types.IdTokenInfo{Status: "invalidTokenInfoStatus"}}, false},
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
+}
+
+func (suite *OcppV2TestSuite) TestAuthorizationStatusWireValues() {
+	t := suite.T()
+	assert.Equal(t, "NotAllowedTypeEVSE", string(types.AuthorizationStatusNotAllowedTypeEVSE))
 }
 
 func (suite *OcppV2TestSuite) TestAuthorizeE2EMocked() {
