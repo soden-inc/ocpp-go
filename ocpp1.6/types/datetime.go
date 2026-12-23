@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -25,9 +26,35 @@ func NewDateTime(time time.Time) *DateTime {
 	return &DateTime{Time: time}
 }
 
+// Layouts of ISO 8601 date-times accepted in addition to DateTimeFormat when parsing.
+// Fractional seconds are accepted by all of them.
+var lenientDateTimeLayouts = []string{
+	time.RFC3339,               // 2006-01-02T15:04:05Z or with a +07:00 offset
+	"2006-01-02T15:04:05Z0700", // offset without colon
+	"2006-01-02T15:04:05Z07",   // offset in hours
+	"2006-01-02T15:04:05",      // no offset: UTC is assumed
+}
+
+func parseDateTime(value string) (time.Time, error) {
+	t, err := time.Parse(DateTimeFormat, value)
+	if err == nil {
+		return t, nil
+	}
+	// ISO 8601 also allows lower case designators
+	normalized := strings.ToUpper(value)
+	for _, layout := range lenientDateTimeLayouts {
+		if t, err2 := time.ParseInLocation(layout, normalized, time.UTC); err2 == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, err
+}
+
 func (dt *DateTime) UnmarshalJSON(input []byte) error {
-	strInput := string(input)
-	strInput = strings.Trim(strInput, `"`)
+	// A null value leaves the DateTime unchanged
+	if string(input) == "null" {
+		return nil
+	}
 	if DateTimeFormat == "" {
 		var defaultTime time.Time
 		err := json.Unmarshal(input, &defaultTime)
@@ -36,7 +63,11 @@ func (dt *DateTime) UnmarshalJSON(input []byte) error {
 		}
 		dt.Time = defaultTime.Local()
 	} else {
-		newTime, err := time.Parse(DateTimeFormat, strInput)
+		var strInput string
+		if err := json.Unmarshal(input, &strInput); err != nil {
+			return err
+		}
+		newTime, err := parseDateTime(strInput)
 		if err != nil {
 			return err
 		}
@@ -48,6 +79,10 @@ func (dt *DateTime) UnmarshalJSON(input []byte) error {
 func (dt *DateTime) MarshalJSON() ([]byte, error) {
 	if DateTimeFormat == "" {
 		return json.Marshal(dt.Time)
+	}
+	// Same limit as time.Time: other years cannot be represented as an ISO 8601 date-time
+	if y := dt.UTC().Year(); y < 0 || y > 9999 {
+		return nil, errors.New("DateTime.MarshalJSON: year outside of range [0,9999]")
 	}
 	timeStr := dt.FormatTimestamp()
 	return json.Marshal(timeStr)
