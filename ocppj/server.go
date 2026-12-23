@@ -252,6 +252,14 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 			}
 		}
 		err = ocppErr
+		// A response that fails to parse or validate is still the answer to the request
+		// in flight: complete it with the error, rather than letting the request (and
+		// every request queued behind it) wait for the timeout.
+		if s.isPendingResponse(parsedJson, pending, messageID) && s.completeRequest(wsChannel.ID(), messageID) {
+			if s.errorHandler != nil {
+				s.errorHandler(wsChannel, ocppErr, nil)
+			}
+		}
 		// Send error to other endpoint if a message ID is available
 		if ocppErr.MessageId != "" {
 			err2 := s.SendError(wsChannel.ID(), ocppErr.MessageId, ocppErr.Code, ocppErr.Description, nil)
@@ -311,6 +319,20 @@ func (s *Server) completeRequest(clientID string, requestID string) bool {
 	}
 	s.dispatcher.CompleteRequest(clientID, requestID)
 	return true
+}
+
+// isPendingResponse reports whether a message that failed to parse is a CALL_RESULT or
+// CALL_ERROR for the request that is pending for the client.
+func (s *Server) isPendingResponse(parsedJson []interface{}, pending ClientState, messageID string) bool {
+	if messageID == "" || len(parsedJson) == 0 {
+		return false
+	}
+	typeID, ok := parsedJson[0].(float64)
+	if !ok || (MessageType(typeID) != CALL_RESULT && MessageType(typeID) != CALL_ERROR) {
+		return false
+	}
+	_, ok = pending.GetPendingRequest(messageID)
+	return ok
 }
 
 // HandleFailedResponseError allows to handle failures while sending responses (either CALL_RESULT or CALL_ERROR).

@@ -447,3 +447,33 @@ func TestServerDisconnectRacingDispatchLeavesNoPendingRequest(t *testing.T) {
 		t.Fatal("the answer from the new connection was discarded")
 	}
 }
+
+// A CALL_RESULT that fails validation still answers the request in flight. The request
+// is completed with the error at once, instead of holding back the requests queued
+// behind it until the timeout.
+func TestServerInvalidResponseCompletesRequest(t *testing.T) {
+	const timeout = time.Second
+	s := newLifecycleServer(timeout, nil)
+	errorsC := make(chan *ocpp.Error, 4)
+	s.SetErrorHandler(func(_ ws.Channel, err *ocpp.Error, _ interface{}) { errorsC <- err })
+	s.SetCanceledRequestHandler(func(string, string, ocpp.Request, *ocpp.Error) {
+		t.Error("unexpected cancellation")
+	})
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	first := s.send(t, "cp")
+	s.send(t, "cp")
+	eventually(t, "first request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	start := time.Now()
+	// mockValue is too short for the confirmation's validation rules.
+	require.Error(t, s.ws.deliver("cp", fmt.Sprintf(`[3,"%s",{"mockValue":"x"}]`, first)))
+	select {
+	case err := <-errorsC:
+		require.Equal(t, first, err.MessageId)
+	case <-time.After(timeout / 2):
+		t.Fatal("the error handler was not invoked for the invalid response")
+	}
+	eventually(t, "second request written", func() bool { return len(s.ws.calls("cp")) == 2 })
+	require.Less(t, time.Since(start), timeout/2, "the next request waited for the timeout of an answered request")
+}
