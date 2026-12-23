@@ -9,8 +9,8 @@ import "encoding/json"
 // so that they are preserved when a message is decoded and encoded again. A "vendorId" entry in
 // Properties is ignored when encoding. The content is not validated.
 type CustomData struct {
-	VendorID   string
-	Properties map[string]json.RawMessage
+	VendorID   string                     `json:"vendorId"`
+	Properties map[string]json.RawMessage `json:"-"`
 }
 
 // NewCustomData creates a CustomData object for the given vendor. Vendor-specific properties may be added

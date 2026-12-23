@@ -334,8 +334,8 @@ type Variable struct {
 
 // ComponentVariable is used to report components, variables and variable attributes and characteristics.
 type ComponentVariable struct {
-	Component Component `json:"component" validate:"required"` // Component for which a report of Variable is requested.
-	Variable  Variable  `json:"variable" validate:"required"`  // Variable for which report is requested. Optional: a zero Variable is not sent.
+	Component Component `json:"component" validate:"required"`          // Component for which a report of Variable is requested.
+	Variable  Variable  `json:"variable,omitempty" validate:"required"` // Variable for which report is requested. Optional: a zero Variable is not sent.
 }
 
 // MarshalJSON omits the optional variable when it is not set, so that a request for all variables
