@@ -54,7 +54,7 @@ func (suite *OcppV16TestSuite) TestChargePointSendResponseError() {
 	result := <-resultChannel
 	require.IsType(t, &ocpp.Error{}, result)
 	ocppErr = result.(*ocpp.Error)
-	assert.Equal(t, ocppj.OccurrenceConstraintViolation, ocppErr.Code)
+	assert.Equal(t, ocppj.OccurrenceConstraintViolationV16, ocppErr.Code)
 	assert.Equal(t, "Field CallResult.Payload.Data.Field1 required but not found for feature DataTransfer", ocppErr.Description)
 	// Test 2: marshaling error
 	dataTransferConfirmation = core.NewDataTransferConfirmation(core.DataTransferStatusAccepted)
@@ -127,7 +127,7 @@ func (suite *OcppV16TestSuite) TestCentralSystemSendResponseError() {
 	require.Error(t, err)
 	require.IsType(t, &ocpp.Error{}, err)
 	ocppErr = err.(*ocpp.Error)
-	assert.Equal(t, ocppj.OccurrenceConstraintViolation, ocppErr.Code)
+	assert.Equal(t, ocppj.OccurrenceConstraintViolationV16, ocppErr.Code)
 	assert.Equal(t, "Field CallResult.Payload.Data.Field1 required but not found for feature DataTransfer", ocppErr.Description)
 	// Test 2: marshaling error
 	dataTransferConfirmation = core.NewDataTransferConfirmation(core.DataTransferStatusAccepted)
@@ -158,4 +158,29 @@ func (suite *OcppV16TestSuite) TestErrorCodes() {
 	suite.mockWsServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
 	suite.centralSystem.Start(8887, "somePath")
 	assert.Equal(t, ocppj.FormatViolationV16, ocppj.FormationViolation)
+}
+
+func (suite *OcppV16TestSuite) TestErrorCodesIndependentOfOtherVersions() {
+	t := suite.T()
+	wsId := "test_id"
+	channel := NewMockWebSocket(wsId)
+	// Another endpoint in the same process (e.g. an OCPP 2.0.1 one) switched the package-level code
+	ocppj.FormationViolation = ocppj.FormatViolationV2
+	defer func() { ocppj.FormationViolation = ocppj.FormatViolationV16 }()
+	var written []string
+	suite.centralSystem.SetCoreHandler(&MockCentralSystemCoreListener{})
+	suite.mockWsServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.mockWsServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		written = append(written, string(args.Get(1).([]byte)))
+	})
+	suite.centralSystem.Start(8887, "somePath")
+	// Payload of the wrong type
+	err := suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1234","Heartbeat",[]]`))
+	require.Error(t, err)
+	// Missing required field
+	err = suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1235","BootNotification",{"chargePointModel":"model1"}]`))
+	require.Error(t, err)
+	require.Len(t, written, 2)
+	assert.Regexp(t, `^\[4,"1234","FormationViolation",`, written[0])
+	assert.Regexp(t, `^\[4,"1235","OccurenceConstraintViolation",`, written[1])
 }

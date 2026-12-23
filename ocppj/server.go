@@ -305,7 +305,7 @@ func (s *Server) HandleFailedResponseError(clientID string, requestID string, er
 	case validator.ValidationErrors:
 		// Validation error
 		validationErr := err.(validator.ValidationErrors)
-		responseErr = errorFromValidation(validationErr, requestID, featureName)
+		responseErr = s.errorFromValidation(validationErr, requestID, featureName)
 	case *ocpp.Error:
 		// Internal OCPP error
 		responseErr = err.(*ocpp.Error)
