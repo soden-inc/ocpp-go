@@ -1,0 +1,395 @@
+package ocppj_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/lorenzodonini/ocpp-go/ocpp"
+	"github.com/lorenzodonini/ocpp-go/ocppj"
+	"github.com/lorenzodonini/ocpp-go/ws"
+)
+
+// memWsServer is an in-memory ws.WsServer for driving an ocppj.Server through
+// connection events and messages. Unlike the testify mock it is safe to use from many
+// goroutines at once. Writes to a client that is not connected fail, as they do on a
+// real websocket server.
+type memWsServer struct {
+	ws.WsServer
+	mu          sync.Mutex
+	connected   map[string]bool
+	writes      []memWrite
+	failed      map[string]int
+	writeHook   func(id string) // runs before every write, outside the lock
+	msgHandler  func(ws.Channel, []byte) error
+	newHandler  func(ws.Channel)
+	discHandler func(ws.Channel)
+}
+
+type memWrite struct {
+	id   string
+	data []byte
+}
+
+func newMemWsServer() *memWsServer {
+	return &memWsServer{connected: map[string]bool{}, failed: map[string]int{}}
+}
+
+func (s *memWsServer) Start(int, string)                                      {}
+func (s *memWsServer) Stop()                                                  {}
+func (s *memWsServer) SetMessageHandler(h func(ws.Channel, []byte) error)     { s.msgHandler = h }
+func (s *memWsServer) SetNewClientHandler(h func(ws.Channel))                 { s.newHandler = h }
+func (s *memWsServer) SetDisconnectedClientHandler(h func(ws.Channel))        { s.discHandler = h }
+func (s *memWsServer) SetCheckClientHandler(func(string, *http.Request) bool) {}
+
+func (s *memWsServer) Write(id string, data []byte) error {
+	s.mu.Lock()
+	hook := s.writeHook
+	s.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.connected[id] {
+		s.failed[id]++
+		return fmt.Errorf("client %s is not connected", id)
+	}
+	s.writes = append(s.writes, memWrite{id: id, data: append([]byte(nil), data...)})
+	return nil
+}
+
+func (s *memWsServer) failedWrites(id string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failed[id]
+}
+
+func (s *memWsServer) setWriteHook(hook func(id string)) {
+	s.mu.Lock()
+	s.writeHook = hook
+	s.mu.Unlock()
+}
+
+// calls returns the CALL messages written to a client, in order.
+func (s *memWsServer) calls(id string) [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out [][]byte
+	for _, w := range s.writes {
+		if w.id == id && strings.HasPrefix(string(w.data), "[2,") {
+			out = append(out, w.data)
+		}
+	}
+	return out
+}
+
+func (s *memWsServer) writesStartingWith(id string, prefix string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, w := range s.writes {
+		if w.id == id && strings.HasPrefix(string(w.data), prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *memWsServer) connect(id string) {
+	s.mu.Lock()
+	s.connected[id] = true
+	s.mu.Unlock()
+	s.newHandler(NewMockWebSocket(id))
+}
+
+func (s *memWsServer) disconnect(id string) {
+	s.mu.Lock()
+	delete(s.connected, id)
+	s.mu.Unlock()
+	s.discHandler(NewMockWebSocket(id))
+}
+
+func (s *memWsServer) deliver(id string, msg string) error {
+	return s.msgHandler(NewMockWebSocket(id), []byte(msg))
+}
+
+// answer delivers a valid CALL_RESULT for a CALL that was written to client id.
+func (s *memWsServer) answer(t *testing.T, id string, call []byte) {
+	t.Helper()
+	require.NoError(t, s.deliver(id, fmt.Sprintf(`[3,"%s",{"mockValue":"abcdefgh"}]`, uniqueIdOf(t, call))))
+}
+
+func uniqueIdOf(t *testing.T, call []byte) string {
+	t.Helper()
+	arr, err := ocppj.ParseRawJsonMessage(call)
+	require.NoError(t, err)
+	return arr[1].(string)
+}
+
+type lifecycleServer struct {
+	*ocppj.Server
+	dispatcher *ocppj.DefaultServerDispatcher
+	queueMap   ocppj.ServerQueueMap
+	ws         *memWsServer
+}
+
+func newLifecycleServer(timeout time.Duration, state ocppj.ServerState) *lifecycleServer {
+	queueMap := ocppj.NewFIFOQueueMap(0)
+	dispatcher := ocppj.NewDefaultServerDispatcher(queueMap)
+	dispatcher.SetTimeout(timeout)
+	wsServer := newMemWsServer()
+	server := ocppj.NewServer(wsServer, dispatcher, state, ocpp.NewProfile("mock", &MockFeature{}))
+	return &lifecycleServer{Server: server, dispatcher: dispatcher, queueMap: queueMap, ws: wsServer}
+}
+
+// send enqueues a request for a client and returns its message ID.
+func (s *lifecycleServer) send(t *testing.T, clientID string) string {
+	t.Helper()
+	call, err := s.CreateCall(newMockRequest("somevalue"))
+	require.NoError(t, err)
+	data, err := call.MarshalJSON()
+	require.NoError(t, err)
+	require.NoError(t, s.dispatcher.SendRequest(clientID, ocppj.RequestBundle{Call: call, Data: data}))
+	return call.UniqueId
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// pumpBlocker parks the dispatcher's pump inside a write to a dedicated client, so that
+// several events can pile up for it, as they do when the pump is busy under load.
+type pumpBlocker struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func blockPump(t *testing.T, s *lifecycleServer) *pumpBlocker {
+	t.Helper()
+	const blockerID = "blocker"
+	b := &pumpBlocker{entered: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	s.ws.setWriteHook(func(id string) {
+		if id == blockerID {
+			once.Do(func() {
+				close(b.entered)
+				<-b.release
+			})
+		}
+	})
+	s.ws.connect(blockerID)
+	s.send(t, blockerID)
+	<-b.entered
+	return b
+}
+
+// A timeout that elapses while the pump is busy is only read after the answer to the same
+// request has already let the next request go out. It must not cancel that next request.
+func TestServerDispatcherStaleTimeoutDoesNotCancelNextRequest(t *testing.T) {
+	const (
+		attempts = 12
+		timeout  = 150 * time.Millisecond
+	)
+	for i := 0; i < attempts; i++ {
+		s := newLifecycleServer(timeout, nil)
+		canceled := make(chan string, 4)
+		s.SetCanceledRequestHandler(func(clientID string, requestID string, _ ocpp.Request, _ *ocpp.Error) {
+			if clientID == "cp" {
+				canceled <- requestID
+			}
+		})
+		s.Start(0, "/")
+		s.ws.connect("cp")
+		s.send(t, "cp")
+		second := s.send(t, "cp")
+		eventually(t, "first request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+		first := s.ws.calls("cp")[0]
+		blocker := blockPump(t, s)
+		// The first request's deadline passes while the pump is blocked, then its answer
+		// arrives: the pump now holds both a timeout and a completion for it.
+		time.Sleep(timeout + 50*time.Millisecond)
+		s.ws.answer(t, "cp", first)
+		close(blocker.release)
+		eventually(t, "second request written", func() bool { return len(s.ws.calls("cp")) == 2 })
+		// The second request was written just now; its own timeout is far away.
+		select {
+		case requestID := <-canceled:
+			require.NotEqual(t, second, requestID, "attempt %d: the second request was canceled by the first request's timeout", i)
+		case <-time.After(timeout / 3):
+		}
+		s.Stop()
+	}
+}
+
+// When a charge point reconnects under the same ID while the pump is busy, the pump may
+// read the new connection's request before the deletion of the old connection. The
+// request must be written once, and must still time out.
+func TestServerDispatcherReconnectWritesRequestOnce(t *testing.T) {
+	const (
+		attempts = 12
+		timeout  = 150 * time.Millisecond
+	)
+	for i := 0; i < attempts; i++ {
+		s := newLifecycleServer(timeout, nil)
+		canceled := make(chan string, 4)
+		s.SetCanceledRequestHandler(func(clientID string, requestID string, _ ocpp.Request, _ *ocpp.Error) {
+			if clientID == "cp" {
+				canceled <- requestID
+			}
+		})
+		s.Start(0, "/")
+		s.ws.connect("cp")
+		blocker := blockPump(t, s)
+		s.ws.disconnect("cp")
+		s.ws.connect("cp")
+		requestID := s.send(t, "cp")
+		close(blocker.release)
+		eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) >= 1 })
+		time.Sleep(timeout / 3)
+		require.Len(t, s.ws.calls("cp"), 1, "attempt %d: request written more than once", i)
+		select {
+		case id := <-canceled:
+			require.Equal(t, requestID, id)
+		case <-time.After(4 * timeout):
+			t.Fatalf("attempt %d: request never timed out", i)
+		}
+		s.Stop()
+	}
+}
+
+// Taking a request off the queue must be a single step: when the answer and the timeout
+// complete the same request at the same moment, the next request must stay queued.
+func TestServerDispatcherConcurrentCompletionKeepsNextRequest(t *testing.T) {
+	s := newLifecycleServer(0, nil)
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	q, ok := s.queueMap.Get("cp")
+	require.True(t, ok)
+	hq := &rendezvousPeekQueue{RequestQueue: q}
+	s.queueMap.Add("cp", hq)
+	bundle := func() ocppj.RequestBundle {
+		call, err := s.CreateCall(newMockRequest("somevalue"))
+		require.NoError(t, err)
+		data, err := call.MarshalJSON()
+		require.NoError(t, err)
+		return ocppj.RequestBundle{Call: call, Data: data}
+	}
+	first := bundle()
+	// Pushed directly, so the pump does not take part.
+	require.NoError(t, hq.Push(first))
+	require.NoError(t, hq.Push(bundle()))
+	hq.arm(2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.dispatcher.CompleteRequest("cp", first.Call.UniqueId)
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 1, hq.Size(), "the next request was dropped by a second completion of the first one")
+}
+
+// rendezvousPeekQueue makes the next n Peek calls wait for each other (for a short
+// while), so that concurrent completions are made to overlap.
+type rendezvousPeekQueue struct {
+	ocppj.RequestQueue
+	mu      sync.Mutex
+	waiting int
+	met     chan struct{}
+}
+
+func (q *rendezvousPeekQueue) arm(n int) {
+	q.mu.Lock()
+	q.waiting, q.met = n, make(chan struct{})
+	q.mu.Unlock()
+}
+
+func (q *rendezvousPeekQueue) Peek() interface{} {
+	v := q.RequestQueue.Peek()
+	q.mu.Lock()
+	if q.waiting == 0 {
+		q.mu.Unlock()
+		return v
+	}
+	q.waiting--
+	met := q.met
+	if q.waiting == 0 {
+		close(met)
+	}
+	q.mu.Unlock()
+	select {
+	case <-met:
+	case <-time.After(200 * time.Millisecond):
+	}
+	return v
+}
+
+// gatedState holds the first AddPendingRequest until released, which puts a disconnect
+// between the pump looking up the queue and marking the request as pending.
+type gatedState struct {
+	ocppj.ServerState
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedState) AddPendingRequest(clientID, requestID string, request ocpp.Request) {
+	g.once.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	g.ServerState.AddPendingRequest(clientID, requestID, request)
+}
+
+// A disconnect that races the dispatch of a request must not leave the request marked
+// as pending: the next connection of the same charge point would never get an answer
+// through.
+func TestServerDisconnectRacingDispatchLeavesNoPendingRequest(t *testing.T) {
+	gate := &gatedState{ServerState: ocppj.NewServerState(&sync.RWMutex{}), entered: make(chan struct{}), release: make(chan struct{})}
+	s := newLifecycleServer(time.Minute, gate)
+	responses := make(chan string, 4)
+	s.SetResponseHandler(func(_ ws.Channel, _ ocpp.Response, requestID string) { responses <- requestID })
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	s.send(t, "cp")
+	<-gate.entered
+	// The dispatcher may hold back the disconnect until the request is marked pending.
+	disconnected := make(chan struct{})
+	go func() {
+		s.ws.disconnect("cp")
+		close(disconnected)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	close(gate.release)
+	<-disconnected
+	eventually(t, "write to the departed client", func() bool { return s.ws.failedWrites("cp") == 1 })
+	eventually(t, "pending request cleared", func() bool { return !gate.HasPendingRequest("cp") })
+	// The charge point comes back and answers the next request.
+	s.ws.connect("cp")
+	requestID := s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	s.ws.answer(t, "cp", s.ws.calls("cp")[0])
+	select {
+	case id := <-responses:
+		require.Equal(t, requestID, id)
+	case <-time.After(time.Second):
+		t.Fatal("the answer from the new connection was discarded")
+	}
+}
