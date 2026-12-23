@@ -481,7 +481,9 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			ErrorDescription: errorDescription,
 			ErrorDetails:     details,
 		}
-		err := Validate.Struct(callError)
+		// The error code is not checked against the known codes: whatever the peer reports
+		// is delivered to the application, which is still waiting for an answer to its request.
+		err := Validate.StructExcept(callError, "ErrorCode")
 		if err != nil {
 			return nil, errorFromValidation(err.(validator.ValidationErrors), uniqueId, "")
 		}

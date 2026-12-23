@@ -510,6 +510,35 @@ func (suite *OcppJTestSuite) TestCentralSystemErrorHandler() {
 	assert.Nil(t, err)
 }
 
+func (suite *OcppJTestSuite) TestCentralSystemErrorHandlerUnknownErrorCode() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	mockUniqueId := "5678"
+	mockRequest := newMockRequest("testValue")
+	var received []*ocpp.Error
+	suite.centralSystem.SetErrorHandler(func(chargePoint ws.Channel, err *ocpp.Error, details interface{}) {
+		received = append(received, err)
+	})
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	codes := []ocpp.ErrorCode{"OccurenceConstraintViolation", ocppj.FormatViolationV2, "VendorSpecificError", ""}
+	for _, code := range codes {
+		addMockPendingRequest(suite, mockRequest, mockUniqueId, mockChargePointId)
+		err := suite.mockServer.MessageHandler(channel, []byte(fmt.Sprintf(`[4,"%v","%v","some description",{}]`, mockUniqueId, code)))
+		require.NoError(t, err)
+	}
+	require.Len(t, received, len(codes))
+	for i, code := range codes {
+		assert.Equal(t, code, received[i].Code)
+		assert.Equal(t, "some description", received[i].Description)
+		assert.Equal(t, mockUniqueId, received[i].MessageId)
+	}
+	suite.mockServer.AssertNotCalled(t, "Write", mock.Anything, mock.Anything)
+}
+
 func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
 	t := suite.T()
 	mockChargePointId := "1234"
