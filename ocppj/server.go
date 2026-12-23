@@ -238,7 +238,7 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 	log.Debugf("received JSON message from %s: %s", wsChannel.ID(), string(data))
 	// Get pending requests for client
 	pending := s.RequestState.GetClientState(wsChannel.ID())
-	message, err := s.ParseMessage(parsedJson, pending)
+	message, err := s.parseMessage(parsedJson, pending, wsChannel.ID())
 	if err != nil {
 		ocppErr := err.(*ocpp.Error)
 		messageID := ocppErr.MessageId

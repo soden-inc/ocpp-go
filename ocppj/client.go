@@ -242,7 +242,7 @@ func (c *Client) ocppMessageHandler(data []byte) error {
 		return err
 	}
 	log.Debugf("received JSON message from server: %s", string(data))
-	message, err := c.ParseMessage(parsedJson, c.RequestState)
+	message, err := c.parseMessage(parsedJson, c.RequestState, c.Id)
 	if err != nil {
 		ocppErr := err.(*ocpp.Error)
 		messageID := ocppErr.MessageId

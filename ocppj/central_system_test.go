@@ -562,6 +562,44 @@ func (suite *OcppJTestSuite) TestCentralSystemUnknownMessages() {
 	assert.Len(t, written, 1)
 }
 
+func (suite *OcppJTestSuite) TestCentralSystemLenientLengthValidation() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	var requests []string
+	suite.centralSystem.SetRequestHandler(func(client ws.Channel, request ocpp.Request, requestId string, action string) {
+		requests = append(requests, requestId)
+	})
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	tooLong := fmt.Sprintf(`[2,"1234","%v",{"mockValue":"12345678901"}]`, MockFeatureName)
+	// Strict by default
+	err := suite.mockServer.MessageHandler(channel, []byte(tooLong))
+	require.Error(t, err)
+	assert.Equal(t, ocppj.PropertyConstraintViolation, err.(*ocpp.Error).Code)
+	assert.Empty(t, requests)
+	// Lenient: accepted and reported
+	var violations []ocppj.LengthViolation
+	ocppj.SetLenientLengthValidation(true, func(violation ocppj.LengthViolation) {
+		violations = append(violations, violation)
+	})
+	defer ocppj.SetLenientLengthValidation(false, nil)
+	err = suite.mockServer.MessageHandler(channel, []byte(tooLong))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1234"}, requests)
+	require.Len(t, violations, 1)
+	assert.Equal(t, ocppj.LengthViolation{ClientID: mockChargePointId, MessageID: "1234", Feature: MockFeatureName, Field: "Call.Payload.MockValue", MaxLength: 10, Length: 11}, violations[0])
+	// Other violations are still rejected
+	mockRequest := newMockRequest("testValue")
+	addMockPendingRequest(suite, mockRequest, "5678", mockChargePointId)
+	err = suite.mockServer.MessageHandler(channel, []byte(`[3,"5678",{"mockValue":"abc"}]`))
+	require.Error(t, err)
+	assert.Equal(t, ocppj.PropertyConstraintViolation, err.(*ocpp.Error).Code)
+	assert.Len(t, violations, 1)
+}
+
 func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
 	t := suite.T()
 	mockChargePointId := "1234"

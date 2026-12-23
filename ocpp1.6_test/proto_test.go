@@ -3,9 +3,11 @@ package ocpp16_test
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/lorenzodonini/ocpp-go/ocpp"
 	"github.com/lorenzodonini/ocpp-go/ocpp1.6/core"
+	"github.com/lorenzodonini/ocpp-go/ocpp1.6/types"
 	"github.com/lorenzodonini/ocpp-go/ocppj"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -226,4 +228,38 @@ func (suite *OcppV16TestSuite) TestChargePointHandlerErrorTextNotSent() {
 	err := suite.mockWsClient.MessageHandler([]byte(`[2,"1234","DataTransfer",{"vendorId":"vendor1"}]`))
 	require.NoError(t, err)
 	assert.Equal(t, `[4,"1234","InternalError","internal error while handling the request",{}]`, <-writeC)
+}
+
+func (suite *OcppV16TestSuite) TestLenientLengthValidation() {
+	t := suite.T()
+	wsId := "test_id"
+	channel := NewMockWebSocket(wsId)
+	coreListener := &MockCentralSystemCoreListener{}
+	coreListener.On("OnBootNotification", mock.AnythingOfType("string"), mock.Anything).Return(core.NewBootNotificationConfirmation(types.NewDateTime(time.Now()), 60, core.RegistrationStatusAccepted), nil)
+	suite.centralSystem.SetCoreHandler(coreListener)
+	writeC := make(chan string, 1)
+	suite.mockWsServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.mockWsServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		writeC <- string(args.Get(1).([]byte))
+	})
+	var violations []ocppj.LengthViolation
+	ocppj.SetLenientLengthValidation(true, func(violation ocppj.LengthViolation) {
+		violations = append(violations, violation)
+	})
+	defer ocppj.SetLenientLengthValidation(false, nil)
+	suite.centralSystem.Start(8887, "somePath")
+	err := suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1234","BootNotification",{"chargePointVendor":"vendor1","chargePointModel":"model1","chargePointSerialNumber":"12345678901234567890123456","imsi":"123456789012345678901234567890123456"}]`))
+	require.NoError(t, err)
+	assert.Regexp(t, `^\[3,"1234",\{.*"status":"Accepted"`, <-writeC)
+	coreListener.AssertCalled(t, "OnBootNotification", wsId, mock.MatchedBy(func(request *core.BootNotificationRequest) bool {
+		return request.ChargePointSerialNumber == "12345678901234567890123456" && len(request.Imsi) == 36
+	}))
+	require.Len(t, violations, 2)
+	fields := map[string]ocppj.LengthViolation{}
+	for _, v := range violations {
+		fields[v.Field] = v
+	}
+	assert.Equal(t, ocppj.LengthViolation{ClientID: wsId, MessageID: "1234", Feature: core.BootNotificationFeatureName, Field: "Call.Payload.ChargePointSerialNumber", MaxLength: 25, Length: 26}, fields["Call.Payload.ChargePointSerialNumber"])
+	assert.Equal(t, 20, fields["Call.Payload.Imsi"].MaxLength)
+	assert.Equal(t, 36, fields["Call.Payload.Imsi"].Length)
 }

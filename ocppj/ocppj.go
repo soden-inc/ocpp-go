@@ -433,7 +433,7 @@ func parseRawJsonConfirmation(raw interface{}, confirmationType reflect.Type) (o
 }
 
 // validateIncoming validates a CALL or CALLRESULT received from the peer, unless message validation is disabled.
-func (endpoint *Endpoint) validateIncoming(message interface{}, messageId string, feature string) *ocpp.Error {
+func (endpoint *Endpoint) validateIncoming(message interface{}, clientID string, messageId string, feature string) *ocpp.Error {
 	if !isValidationEnabled() {
 		return nil
 	}
@@ -445,6 +445,10 @@ func (endpoint *Endpoint) validateIncoming(message interface{}, messageId string
 	if !ok {
 		return ocpp.NewError(GenericError, err.Error(), messageId)
 	}
+	validationErrors = tolerateLengthViolations(validationErrors, clientID, messageId, feature)
+	if len(validationErrors) == 0 {
+		return nil
+	}
 	return endpoint.errorFromValidation(validationErrors, messageId, feature)
 }
 
@@ -452,6 +456,11 @@ func (endpoint *Endpoint) validateIncoming(message interface{}, messageId string
 //
 // Pending requests are automatically cleared, in case the received message is a CallResponse or CallError.
 func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState ClientState) (Message, error) {
+	return endpoint.parseMessage(arr, pendingRequestState, "")
+}
+
+// parseMessage parses a message received for clientID; see ParseMessage.
+func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState ClientState, clientID string) (Message, error) {
 	// Checking message fields
 	if len(arr) < 3 {
 		return nil, ocpp.NewError(endpoint.formatViolation(), "Invalid message. Expected array length >= 3", "")
@@ -490,7 +499,7 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			Action:        action,
 			Payload:       request,
 		}
-		if validationErr := endpoint.validateIncoming(call, uniqueId, action); validationErr != nil {
+		if validationErr := endpoint.validateIncoming(call, clientID, uniqueId, action); validationErr != nil {
 			return nil, validationErr
 		}
 		return &call, nil
@@ -513,7 +522,7 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			UniqueId:      uniqueId,
 			Payload:       confirmation,
 		}
-		if validationErr := endpoint.validateIncoming(callResult, uniqueId, request.GetFeatureName()); validationErr != nil {
+		if validationErr := endpoint.validateIncoming(callResult, clientID, uniqueId, request.GetFeatureName()); validationErr != nil {
 			return nil, validationErr
 		}
 		return &callResult, nil
