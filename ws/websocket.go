@@ -1417,13 +1417,36 @@ func (client *Client) readPump(ws *WebSocket) {
 
 		log.Debugf("received %v bytes", len(message))
 		if client.messageHandler != nil {
-			err = client.messageHandler(message)
+			panicked, err := client.handleMessage(message)
+			if panicked {
+				// Close this connection like a failed read: the disconnected
+				// handler and the automatic reconnection follow.
+				client.error(fmt.Errorf("handle failed: %w", err))
+				_ = conn.WriteControl(websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "internal error"),
+					time.Now().Add(client.timeoutConfig.WriteWait))
+				ws.forceCloseC <- err
+				return
+			}
 			if err != nil {
 				client.error(fmt.Errorf("handle failed: %w", err))
 				continue
 			}
 		}
 	}
+}
+
+// handleMessage invokes the message handler and recovers a panic raised by
+// it, so that it ends only the current connection rather than the process.
+func (client *Client) handleMessage(message []byte) (panicked bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("message handler panicked: %v\n%s", r, debug.Stack())
+			err = fmt.Errorf("message handler panicked: %v", r)
+			panicked = true
+		}
+	}()
+	return false, client.messageHandler(message)
 }
 
 // Frees internal resources after a websocket connection was signaled to be closed.

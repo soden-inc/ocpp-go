@@ -212,3 +212,68 @@ func TestClientZeroPingPeriodDisablesPings(t *testing.T) {
 	}
 	require.True(t, cl.IsConnected())
 }
+
+// A panic raised by the client's message handler closes the current
+// connection with an internal-error close code and reports the error; the
+// client then reconnects as after any other connection failure.
+func TestClientMessageHandlerPanicClosesConnection(t *testing.T) {
+	closeCodes := make(chan int, 2)
+	u, connections := testUpgradeServer(t, func(n int, c *websocket.Conn) {
+		if n == 1 {
+			_ = c.WriteMessage(websocket.TextMessage, []byte("panic"))
+			_, _, err := c.ReadMessage()
+			var ce *websocket.CloseError
+			if errors.As(err, &ce) {
+				closeCodes <- ce.Code
+			} else {
+				closeCodes <- -1
+			}
+			_ = c.Close()
+			return
+		}
+		readUntilClosed(c)
+	})
+	cl := NewClient()
+	cl.SetRequestedSubProtocol(defaultSubProtocol)
+	cfg := NewClientTimeoutConfig()
+	cfg.ReconnectBackoff = 10 * time.Millisecond
+	cl.SetTimeoutConfig(cfg)
+	cl.SetMessageHandler(func(data []byte) error {
+		if string(data) == "panic" {
+			panic("handler failure")
+		}
+		return nil
+	})
+	errC := cl.Errors()
+	disconnected := make(chan error, 2)
+	cl.SetDisconnectedHandler(func(err error) { disconnected <- err })
+	reconnected := make(chan struct{}, 1)
+	cl.SetReconnectedHandler(func() { reconnected <- struct{}{} })
+	require.NoError(t, cl.Start(u))
+	defer cl.Stop()
+
+	select {
+	case code := <-closeCodes:
+		require.Equal(t, websocket.CloseInternalServerErr, code)
+	case <-time.After(3 * time.Second):
+		t.Fatal("connection was not closed after the handler panicked")
+	}
+	select {
+	case err := <-errC:
+		require.ErrorContains(t, err, "panicked")
+	case <-time.After(time.Second):
+		t.Fatal("panic was not reported on the error channel")
+	}
+	select {
+	case err := <-disconnected:
+		require.ErrorContains(t, err, "panicked")
+	case <-time.After(3 * time.Second):
+		t.Fatal("disconnected handler not called")
+	}
+	select {
+	case <-reconnected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not reconnect")
+	}
+	require.Eventually(t, func() bool { return connections() == 2 }, time.Second, 10*time.Millisecond)
+}
