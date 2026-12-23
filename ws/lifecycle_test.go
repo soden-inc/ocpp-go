@@ -2,6 +2,7 @@ package ws
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -216,5 +217,54 @@ func TestServerHandlerErrorExtendsReadDeadline(t *testing.T) {
 			t.Fatalf("connection dropped after %d messages although the peer kept sending", i+1)
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// A peer that opens a TCP connection and never completes its HTTP request must
+// not hold a server goroutine and file descriptor forever.
+func TestServerIncompleteHandshakeIsClosed(t *testing.T) {
+	s := newTestServer()
+	cfg := NewServerTimeoutConfig()
+	require.Equal(t, defaultHandshakeTimeout, cfg.HandshakeTimeout)
+	cfg.HandshakeTimeout = 500 * time.Millisecond
+	s.SetTimeoutConfig(cfg)
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	require.NoError(t, err)
+	defer c.Close()
+	_, err = c.Write([]byte("GET /ws/slow HTTP/1.1\r\nHost: x\r\n"))
+	require.NoError(t, err)
+	start := time.Now()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.ReadAll(c)
+	require.Less(t, time.Since(start), 3*time.Second, "server kept an incomplete request open")
+}
+
+// The handshake timeout applies to the HTTP request only: an established
+// connection that is quiet for longer stays open.
+func TestServerHandshakeTimeoutDoesNotAffectConnections(t *testing.T) {
+	s := newTestServer()
+	cfg := NewServerTimeoutConfig()
+	cfg.HandshakeTimeout = 200 * time.Millisecond
+	s.SetTimeoutConfig(cfg)
+	received := make(chan []byte, 1)
+	s.SetMessageHandler(func(ws Channel, data []byte) error {
+		received <- data
+		return nil
+	})
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	time.Sleep(time.Second)
+	require.NoError(t, c.WriteMessage(websocket.TextMessage, []byte("late")))
+	select {
+	case data := <-received:
+		require.Equal(t, "late", string(data))
+	case <-time.After(2 * time.Second):
+		t.Fatal("established connection did not survive the handshake timeout")
 	}
 }

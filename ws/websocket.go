@@ -68,13 +68,23 @@ type ServerTimeoutConfig struct {
 	// MaxMessageSize is the maximum size in bytes of a message read from a client.
 	// A larger message closes the connection. Zero or a negative value disables the limit.
 	MaxMessageSize int64
+	// HandshakeTimeout is the time a client may take to send the headers of its HTTP
+	// upgrade request (http.Server.ReadHeaderTimeout). It bounds how long a connection
+	// that never completes its request is held open; established websocket connections
+	// are not affected. Zero or a negative value disables the limit.
+	HandshakeTimeout time.Duration
 }
 
 // NewServerTimeoutConfig creates a default timeout configuration for a websocket endpoint.
 //
 // You may change fields arbitrarily and pass the struct to a SetTimeoutConfig method.
 func NewServerTimeoutConfig() ServerTimeoutConfig {
-	return ServerTimeoutConfig{WriteWait: defaultWriteWait, PingWait: defaultPingWait, MaxMessageSize: defaultServerMaxMessageSize}
+	return ServerTimeoutConfig{
+		WriteWait:        defaultWriteWait,
+		PingWait:         defaultPingWait,
+		MaxMessageSize:   defaultServerMaxMessageSize,
+		HandshakeTimeout: defaultHandshakeTimeout,
+	}
 }
 
 // Config contains optional configuration parameters for a websocket client.
@@ -404,6 +414,11 @@ func (server *Server) Start(port int, listenPath string) {
 
 	addr := fmt.Sprintf(":%v", port)
 	server.httpServer.Addr = addr
+	if server.timeoutConfig.HandshakeTimeout > 0 {
+		server.httpServer.ReadHeaderTimeout = server.timeoutConfig.HandshakeTimeout
+	} else {
+		server.httpServer.ReadHeaderTimeout = 0
+	}
 
 	server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
 		server.wsHandler(w, r)
