@@ -163,6 +163,7 @@ type NetworkConnectionProfile struct {
 type SetNetworkProfileRequest struct {
 	ConfigurationSlot int                      `json:"configurationSlot" validate:"gte=0"` // Slot in which the configuration should be stored.
 	ConnectionData    NetworkConnectionProfile `json:"connectionData" validate:"required"` // Connection details.
+	CustomData        *types.CustomData        `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // Field definition of the SetNetworkProfile response payload, sent by the Charging Station to the CSMS in response to a SetNetworkProfileRequest.
@@ -170,6 +171,7 @@ type SetNetworkProfileRequest struct {
 type SetNetworkProfileResponse struct {
 	Status     SetNetworkProfileStatus `json:"status" validate:"required,setNetworkProfileStatus"`
 	StatusInfo *types.StatusInfo       `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData *types.CustomData       `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS may update the connection details on the Charging Station.

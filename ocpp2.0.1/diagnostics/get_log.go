@@ -54,11 +54,12 @@ type LogParameters struct {
 
 // The field definition of the GetLog request payload sent by the CSMS to the Charging Station.
 type GetLogRequest struct {
-	LogType       LogType       `json:"logType" validate:"required,logType"`
-	RequestID     int           `json:"requestId" validate:"gte=0"`
-	Retries       *int          `json:"retries,omitempty" validate:"omitempty,gte=0"`
-	RetryInterval *int          `json:"retryInterval,omitempty" validate:"omitempty,gte=0"`
-	Log           LogParameters `json:"log" validate:"required"`
+	LogType       LogType           `json:"logType" validate:"required,logType"`
+	RequestID     int               `json:"requestId" validate:"gte=0"`
+	Retries       *int              `json:"retries,omitempty" validate:"omitempty,gte=0"`
+	RetryInterval *int              `json:"retryInterval,omitempty" validate:"omitempty,gte=0"`
+	Log           LogParameters     `json:"log" validate:"required"`
+	CustomData    *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the GetLog response payload, sent by the Charging Station to the CSMS in response to a GetLogRequest.
@@ -67,6 +68,7 @@ type GetLogResponse struct {
 	Status     LogStatus         `json:"status" validate:"required,logStatus"`            // This field indicates whether the Charging Station was able to accept the request.
 	Filename   string            `json:"filename,omitempty" validate:"omitempty,max=256"` // This contains the name of the log file that will be uploaded. This field is not present when no logging information is available.
 	StatusInfo *types.StatusInfo `json:"statusInfo,omitempty" validate:"omitempty"`       // Detailed status information.
+	CustomData *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS can request a Charging Station to upload a file with log information to a given location (URL).

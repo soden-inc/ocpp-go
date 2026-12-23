@@ -12,10 +12,11 @@ const GetDisplayMessagesFeatureName = "GetDisplayMessages"
 
 // The field definition of the GetDisplayMessages request payload sent by the CSMS to the Charging Station.
 type GetDisplayMessagesRequest struct {
-	RequestID int             `json:"requestId" validate:"gte=0"`
-	Priority  MessagePriority `json:"priority,omitempty" validate:"omitempty,messagePriority"`
-	State     MessageState    `json:"state,omitempty" validate:"omitempty,messageState"`
-	ID        []int           `json:"id,omitempty" validate:"omitempty,dive,gte=0"`
+	RequestID  int               `json:"requestId" validate:"gte=0"`
+	Priority   MessagePriority   `json:"priority,omitempty" validate:"omitempty,messagePriority"`
+	State      MessageState      `json:"state,omitempty" validate:"omitempty,messageState"`
+	ID         []int             `json:"id,omitempty" validate:"omitempty,dive,gte=0"`
+	CustomData *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the GetDisplayMessages response payload, sent by the Charging Station to the CSMS in response to a GetDisplayMessagesRequest.
@@ -23,6 +24,7 @@ type GetDisplayMessagesRequest struct {
 type GetDisplayMessagesResponse struct {
 	Status     MessageStatus     `json:"status" validate:"required,messageStatus"`
 	StatusInfo *types.StatusInfo `json:"statusInfo,omitempty" validate:"omitempty"` // Detailed status information.
+	CustomData *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // A Charging Station can remove messages when they are out-dated, or transactions have ended. It can be very useful for a CSO to be able to view to current list of messages, so the CSO knows which messages are (still) configured.

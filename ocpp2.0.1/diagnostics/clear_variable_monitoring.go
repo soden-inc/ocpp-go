@@ -38,13 +38,15 @@ type ClearMonitoringResult struct {
 
 // The field definition of the ClearVariableMonitoring request payload sent by the CSMS to the Charging Station.
 type ClearVariableMonitoringRequest struct {
-	ID []int `json:"id" validate:"required,min=1,dive,gte=0"` // List of the monitors to be cleared, identified by their Id.
+	ID         []int             `json:"id" validate:"required,min=1,dive,gte=0"` // List of the monitors to be cleared, identified by their Id.
+	CustomData *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the ClearVariableMonitoring response payload, sent by the Charging Station to the CSMS in response to a ClearVariableMonitoringRequest.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type ClearVariableMonitoringResponse struct {
 	ClearMonitoringResult []ClearMonitoringResult `json:"clearMonitoringResult" validate:"required,min=1,dive"` // List of result statuses per monitor.
+	CustomData            *types.CustomData       `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS asks the Charging Station to clear/remove a display message that has been configured in the Charging Station.

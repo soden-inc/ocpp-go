@@ -72,6 +72,7 @@ type ChargingStationType struct {
 type BootNotificationRequest struct {
 	Reason          BootReason          `json:"reason" validate:"required,bootReason"`
 	ChargingStation ChargingStationType `json:"chargingStation" validate:"required,dive"`
+	CustomData      *types.CustomData   `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The field definition of the BootNotification response payload, sent by the CSMS to the Charging Station in response to a BootNotificationRequest.
@@ -81,6 +82,7 @@ type BootNotificationResponse struct {
 	Interval    int                `json:"interval" validate:"gte=0"`
 	Status      RegistrationStatus `json:"status" validate:"required,registrationStatus"`
 	StatusInfo  *types.StatusInfo  `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData  *types.CustomData  `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // After each (re)boot, a Charging Station SHALL send a request to the CSMS with information about its configuration (e.g. version, vendor, etc.).

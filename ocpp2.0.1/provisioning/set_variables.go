@@ -53,12 +53,14 @@ type SetVariableResult struct {
 // The field definition of the SetVariables request payload sent by the CSMS to the Charging Station.
 type SetVariablesRequest struct {
 	SetVariableData []SetVariableData `json:"setVariableData" validate:"required,min=1,dive"` // List of Component-Variable pairs and attribute values to set.
+	CustomData      *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the SetVariables response payload, sent by the Charging Station to the CSMS in response to a SetVariablesRequest.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type SetVariablesResponse struct {
 	SetVariableResult []SetVariableResult `json:"setVariableResult" validate:"required,min=1,dive"` //  List of result statuses per Component-Variable.
+	CustomData        *types.CustomData   `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // A Charging Station can have a lot of variables that can be configured/changed by the CSMS.
@@ -90,12 +92,12 @@ func (c SetVariablesResponse) GetFeatureName() string {
 
 // Creates a new SetVariablesRequest, containing all required fields.  There are no optional fields for this message.
 func NewSetVariablesRequest(variableData []SetVariableData) *SetVariablesRequest {
-	return &SetVariablesRequest{variableData}
+	return &SetVariablesRequest{SetVariableData: variableData}
 }
 
 // Creates a new SetVariablesResponse, containing all required fields. There are no optional fields for this message.
 func NewSetVariablesResponse(result []SetVariableResult) *SetVariablesResponse {
-	return &SetVariablesResponse{result}
+	return &SetVariablesResponse{SetVariableResult: result}
 }
 
 func init() {

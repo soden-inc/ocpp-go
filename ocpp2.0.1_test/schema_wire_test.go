@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/authorization"
+	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/availability"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/diagnostics"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/display"
 	"github.com/lorenzodonini/ocpp-go/ocpp2.0.1/iso15118"
@@ -55,6 +56,8 @@ func (suite *OcppV2TestSuite) TestPayloadsRoundTripSchemaProperties() {
 		{&diagnostics.GetMonitoringReportResponse{}, `{"status":"Rejected","statusInfo":{"reasonCode":"Busy"}}`},
 		{&provisioning.GetReportResponse{}, `{"status":"Rejected","statusInfo":{"reasonCode":"Busy"}}`},
 		{&provisioning.GetVariablesResponse{}, `{"getVariableResult":[{"attributeStatus":"Rejected","component":{"name":"c"},"variable":{"name":"v"},"attributeStatusInfo":{"reasonCode":"WriteOnly"}}]}`},
+		{&availability.HeartbeatRequest{}, `{"customData":{"vendorId":"com.example","counter":3,"nested":{"list":[1,"a",true]}}}`},
+		{&provisioning.BootNotificationResponse{}, `{"currentTime":"2026-01-02T03:04:05Z","interval":300,"status":"Accepted","customData":{"vendorId":"com.example"}}`},
 		{&smartcharging.SetChargingProfileRequest{}, `{"evseId":1,"chargingProfile":{"id":1,"stackLevel":0,"chargingProfilePurpose":"TxDefaultProfile","chargingProfileKind":"Relative","chargingSchedule":[{"id":1,"chargingRateUnit":"A","chargingSchedulePeriod":[{"startPeriod":0,"limit":16,"numberPhases":1,"phaseToUse":2}]}]}}`},
 	}
 	for _, entry := range table {
@@ -64,4 +67,19 @@ func (suite *OcppV2TestSuite) TestPayloadsRoundTripSchemaProperties() {
 		require.NoError(t, err)
 		assert.JSONEq(t, entry.json, string(b))
 	}
+}
+
+// A malformed customData object is not a reason to reject a message that is otherwise valid.
+func (suite *OcppV2TestSuite) TestMalformedCustomDataIsIgnored() {
+	t := suite.T()
+	for _, raw := range []string{`{"customData":5}`, `{"customData":{"vendorId":5}}`, `{"customData":null}`} {
+		var request availability.HeartbeatRequest
+		require.NoError(t, json.Unmarshal([]byte(raw), &request), raw)
+		require.NoError(t, types.Validate.Struct(request), raw)
+	}
+	customData := types.NewCustomData("com.example")
+	customData.Properties = map[string]json.RawMessage{"vendorId": json.RawMessage(`"ignored"`), "x": json.RawMessage(`1`)}
+	b, err := json.Marshal(availability.HeartbeatRequest{CustomData: customData})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"customData":{"vendorId":"com.example","x":1}}`, string(b))
 }

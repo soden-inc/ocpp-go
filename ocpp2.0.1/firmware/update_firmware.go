@@ -48,10 +48,11 @@ type Firmware struct {
 
 // The field definition of the UpdateFirmware request payload sent by the CSMS to the Charging Station.
 type UpdateFirmwareRequest struct {
-	Retries       *int     `json:"retries,omitempty" validate:"omitempty,gte=0"`       // This specifies how many times Charging Station must try to download the firmware before giving up. If this field is not present, it is left to Charging Station to decide how many times it wants to retry.
-	RetryInterval *int     `json:"retryInterval,omitempty" validate:"omitempty,gte=0"` // The interval in seconds after which a retry may be attempted. If this field is not present, it is left to Charging Station to decide how long to wait between attempts.
-	RequestID     int      `json:"requestId" validate:"gte=0"`                         // The Id of the request.
-	Firmware      Firmware `json:"firmware" validate:"required"`                       // Specifies the firmware to be updated on the Charging Station.
+	Retries       *int              `json:"retries,omitempty" validate:"omitempty,gte=0"`       // This specifies how many times Charging Station must try to download the firmware before giving up. If this field is not present, it is left to Charging Station to decide how many times it wants to retry.
+	RetryInterval *int              `json:"retryInterval,omitempty" validate:"omitempty,gte=0"` // The interval in seconds after which a retry may be attempted. If this field is not present, it is left to Charging Station to decide how long to wait between attempts.
+	RequestID     int               `json:"requestId" validate:"gte=0"`                         // The Id of the request.
+	Firmware      Firmware          `json:"firmware" validate:"required"`                       // Specifies the firmware to be updated on the Charging Station.
+	CustomData    *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the UpdateFirmware response payload, sent by the Charging Station to the CSMS in response to a UpdateFirmwareRequest.
@@ -59,6 +60,7 @@ type UpdateFirmwareRequest struct {
 type UpdateFirmwareResponse struct {
 	Status     UpdateFirmwareStatus `json:"status" validate:"required,updateFirmwareStatus"`
 	StatusInfo *types.StatusInfo    `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData *types.CustomData    `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // A CSMS may instruct a Charging Station to update its firmware, by downloading and installing a new version.
