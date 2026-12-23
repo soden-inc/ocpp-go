@@ -2,6 +2,8 @@
 package types
 
 import (
+	"encoding/json"
+
 	"gopkg.in/go-playground/validator.v9"
 
 	"github.com/lorenzodonini/ocpp-go/ocppj"
@@ -160,7 +162,7 @@ type OCSPRequestDataType struct {
 	IssuerNameHash string            `json:"issuerNameHash" validate:"max=128"`
 	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"max=128"`
 	SerialNumber   string            `json:"serialNumber" validate:"max=40"`
-	ResponderURL   string            `json:"responderURL,omitempty" validate:"max=512"`
+	ResponderURL   string            `json:"responderURL" validate:"max=512"`
 }
 
 // CertificateHashDataType
@@ -331,7 +333,19 @@ type Variable struct {
 // ComponentVariable is used to report components, variables and variable attributes and characteristics.
 type ComponentVariable struct {
 	Component Component `json:"component" validate:"required"` // Component for which a report of Variable is requested.
-	Variable  Variable  `json:"variable" validate:"required"`  // Variable for which report is requested.
+	Variable  Variable  `json:"variable" validate:"required"`  // Variable for which report is requested. Optional: a zero Variable is not sent.
+}
+
+// MarshalJSON omits the optional variable when it is not set, so that a request for all variables
+// of a component is not sent as a request for a variable with an empty name.
+func (cv ComponentVariable) MarshalJSON() ([]byte, error) {
+	if cv.Variable == (Variable{}) {
+		return json.Marshal(struct {
+			Component Component `json:"component"`
+		}{cv.Component})
+	}
+	type componentVariable ComponentVariable
+	return json.Marshal(componentVariable(cv))
 }
 
 // Attribute is an enumeration type used when requesting a variable value.
