@@ -510,6 +510,33 @@ func (suite *OcppJTestSuite) TestCentralSystemErrorHandler() {
 	assert.Nil(t, err)
 }
 
+func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	mockUniqueId := "5678"
+	mockRequest := newMockRequest("testValue")
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	for _, message := range []string{
+		// CALLRESULT failing validation (mockValue too short)
+		fmt.Sprintf(`[3,"%v",{"mockValue":"abc"}]`, mockUniqueId),
+		// CALLERROR without an error description
+		fmt.Sprintf(`[4,"%v","%v"]`, mockUniqueId, ocppj.GenericError),
+	} {
+		addMockPendingRequest(suite, mockRequest, mockUniqueId, mockChargePointId)
+		err := suite.mockServer.MessageHandler(channel, []byte(message))
+		require.Error(t, err)
+		ocppErr, ok := err.(*ocpp.Error)
+		require.True(t, ok)
+		assert.Equal(t, mockUniqueId, ocppErr.MessageId)
+		// A CALLERROR is only ever a reply to a CALL
+		suite.mockServer.AssertNotCalled(t, "Write", mock.Anything, mock.Anything)
+	}
+}
+
 func addMockPendingRequest(suite *OcppJTestSuite, mockRequest ocpp.Request, mockUniqueID string, mockChargePointID string) {
 	mockCall, _ := suite.centralSystem.CreateCall(mockRequest)
 	mockCall.UniqueId = mockUniqueID

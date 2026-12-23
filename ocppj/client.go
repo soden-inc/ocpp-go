@@ -256,8 +256,9 @@ func (c *Client) ocppMessageHandler(data []byte) error {
 			}
 		}
 		err = ocppErr
-		// Send error to other endpoint if a message ID is available
-		if ocppErr.MessageId != "" {
+		// Send error to other endpoint if a message ID is available.
+		// A CALLERROR is only ever a reply to a CALL: responses are never answered.
+		if ocppErr.MessageId != "" && !isResponseMessage(parsedJson) {
 			err2 := c.SendError(ocppErr.MessageId, ocppErr.Code, ocppErr.Description, nil)
 			if err2 != nil {
 				return err2

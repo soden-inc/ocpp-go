@@ -231,6 +231,19 @@ func ParseJsonMessage(dataJson string) ([]interface{}, error) {
 	return ParseRawJsonMessage(rawJson)
 }
 
+// isResponseMessage reports whether the elements of a raw OCPP-J message describe a CALLRESULT or a CALLERROR.
+func isResponseMessage(arr []interface{}) bool {
+	if len(arr) == 0 {
+		return false
+	}
+	rawTypeId, ok := arr[0].(float64)
+	if !ok {
+		return false
+	}
+	typeId := MessageType(rawTypeId)
+	return typeId == CALL_RESULT || typeId == CALL_ERROR
+}
+
 func ocppMessageToJson(message interface{}) ([]byte, error) {
 	jsonData, err := jsonMarshal(message)
 	if err != nil {
