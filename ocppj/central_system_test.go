@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -519,7 +520,16 @@ func (suite *OcppJTestSuite) TestCentralSystemErrorHandlerUnknownErrorCode() {
 	suite.centralSystem.SetErrorHandler(func(chargePoint ws.Channel, err *ocpp.Error, details interface{}) {
 		received = append(received, err)
 	})
-	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	var mutex sync.Mutex
+	var callErrors []string
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		// Queued requests may be sent by the dispatcher; only CALLERRORs are of interest
+		if data := string(args.Get(1).([]byte)); strings.HasPrefix(data, "[4,") {
+			mutex.Lock()
+			callErrors = append(callErrors, data)
+			mutex.Unlock()
+		}
+	})
 	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
 	suite.centralSystem.Start(8887, "somePath")
 	suite.serverDispatcher.CreateClient(mockChargePointId)
@@ -536,7 +546,9 @@ func (suite *OcppJTestSuite) TestCentralSystemErrorHandlerUnknownErrorCode() {
 		assert.Equal(t, "some description", received[i].Description)
 		assert.Equal(t, mockUniqueId, received[i].MessageId)
 	}
-	suite.mockServer.AssertNotCalled(t, "Write", mock.Anything, mock.Anything)
+	mutex.Lock()
+	assert.Empty(t, callErrors)
+	mutex.Unlock()
 }
 
 func (suite *OcppJTestSuite) TestCentralSystemUnknownMessages() {
@@ -605,7 +617,16 @@ func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
 	mockChargePointId := "1234"
 	mockUniqueId := "5678"
 	mockRequest := newMockRequest("testValue")
-	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	var mutex sync.Mutex
+	var callErrors []string
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		// Queued requests may be sent by the dispatcher; only CALLERRORs are of interest
+		if data := string(args.Get(1).([]byte)); strings.HasPrefix(data, "[4,") {
+			mutex.Lock()
+			callErrors = append(callErrors, data)
+			mutex.Unlock()
+		}
+	})
 	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
 	suite.centralSystem.Start(8887, "somePath")
 	suite.serverDispatcher.CreateClient(mockChargePointId)
@@ -623,7 +644,9 @@ func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
 		require.True(t, ok)
 		assert.Equal(t, mockUniqueId, ocppErr.MessageId)
 		// A CALLERROR is only ever a reply to a CALL
-		suite.mockServer.AssertNotCalled(t, "Write", mock.Anything, mock.Anything)
+		mutex.Lock()
+		assert.Empty(t, callErrors)
+		mutex.Unlock()
 	}
 }
 
