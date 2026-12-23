@@ -95,9 +95,11 @@ func NewServerTimeoutConfig() ServerTimeoutConfig {
 // To set a custom configuration, refer to the client's SetTimeoutConfig method.
 // If no configuration is passed, a default configuration is generated via the NewClientTimeoutConfig function.
 type ClientTimeoutConfig struct {
-	WriteWait           time.Duration
-	HandshakeTimeout    time.Duration
-	PongWait            time.Duration
+	WriteWait        time.Duration
+	HandshakeTimeout time.Duration
+	PongWait         time.Duration
+	// PingPeriod is the interval of the pings sent to the server. Zero or a
+	// negative value disables pings.
 	PingPeriod          time.Duration
 	ReconnectBackoff    time.Duration
 	ReconnectMaxBackoff time.Duration
@@ -1323,11 +1325,19 @@ func (client *Client) getReadTimeout() time.Time {
 }
 
 func (client *Client) writePump(ws *WebSocket) {
-	ticker := time.NewTicker(client.timeoutConfig.PingPeriod)
+	// A PingPeriod of zero or less disables pings (like PongWait == 0
+	// disables the read deadline); time.NewTicker would panic on it.
+	var pingC <-chan time.Time
+	stopPings := func() {}
+	if client.timeoutConfig.PingPeriod > 0 {
+		ticker := time.NewTicker(client.timeoutConfig.PingPeriod)
+		pingC = ticker.C
+		stopPings = ticker.Stop
+	}
 	conn := ws.connection
 	// Closure function correctly closes the current connection
 	closure := func(err error) {
-		ticker.Stop()
+		stopPings()
 		client.cleanup(ws)
 		// Invoke callback
 		if client.onDisconnected != nil {
@@ -1349,7 +1359,7 @@ func (client *Client) writePump(ws *WebSocket) {
 				return
 			}
 			log.Debugf("written %d bytes", len(data))
-		case <-ticker.C:
+		case <-pingC:
 			// Send periodic ping
 			_ = conn.SetWriteDeadline(time.Now().Add(client.timeoutConfig.WriteWait))
 			if err := conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {

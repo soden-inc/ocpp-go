@@ -183,3 +183,32 @@ func TestClientUnreadErrorsDoNotStallReads(t *testing.T) {
 		t.Fatal("client read loop stalled while reporting an error")
 	}
 }
+
+// A PingPeriod of zero disables the client's pings instead of panicking.
+func TestClientZeroPingPeriodDisablesPings(t *testing.T) {
+	pinged := make(chan struct{}, 1)
+	u, _ := testUpgradeServer(t, func(n int, c *websocket.Conn) {
+		c.SetPingHandler(func(string) error {
+			select {
+			case pinged <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		readUntilClosed(c)
+	})
+	cl := NewClient()
+	cl.SetRequestedSubProtocol(defaultSubProtocol)
+	cfg := NewClientTimeoutConfig()
+	cfg.PingPeriod = 0
+	cl.SetTimeoutConfig(cfg)
+	require.NoError(t, cl.Start(u))
+	defer cl.Stop()
+	require.NoError(t, cl.Write([]byte("hello")))
+	select {
+	case <-pinged:
+		t.Fatal("client sent a ping although pings are disabled")
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.True(t, cl.IsConnected())
+}
