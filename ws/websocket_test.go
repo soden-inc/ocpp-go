@@ -525,7 +525,10 @@ func TestWebsocketClientConnectionBreak(t *testing.T) {
 	go func() {
 		timer := time.NewTimer(1 * time.Second)
 		<-timer.C
-		err := wsClient.webSocket.connection.Close()
+		wsClient.mutex.Lock()
+		conn := wsClient.webSocket.connection
+		wsClient.mutex.Unlock()
+		err := conn.Close()
 		assert.Nil(t, err)
 	}()
 	err := wsClient.Start(u.String())

@@ -1203,7 +1203,10 @@ type WsClient interface {
 //
 // Use the NewClient or NewTLSClient functions to create a new client.
 type Client struct {
-	webSocket      WebSocket
+	// webSocket is the current connection. Each connection gets its own
+	// WebSocket, which its pumps keep using after a reconnection replaced it
+	// here. Guarded by mutex.
+	webSocket      *WebSocket
 	url            url.URL
 	messageHandler func(data []byte) error
 	dialOptions    []func(*websocket.Dialer)
@@ -1314,13 +1317,13 @@ func (client *Client) getReadTimeout() time.Time {
 	return time.Now().Add(client.timeoutConfig.PongWait)
 }
 
-func (client *Client) writePump() {
+func (client *Client) writePump(ws *WebSocket) {
 	ticker := time.NewTicker(client.timeoutConfig.PingPeriod)
-	conn := client.webSocket.connection
+	conn := ws.connection
 	// Closure function correctly closes the current connection
 	closure := func(err error) {
 		ticker.Stop()
-		client.cleanup()
+		client.cleanup(ws)
 		// Invoke callback
 		if client.onDisconnected != nil {
 			client.onDisconnected(err)
@@ -1329,7 +1332,7 @@ func (client *Client) writePump() {
 
 	for {
 		select {
-		case data := <-client.webSocket.outQueue:
+		case data := <-ws.outQueue:
 			// Send data
 			log.Debugf("sending data")
 			_ = conn.SetWriteDeadline(time.Now().Add(client.timeoutConfig.WriteWait))
@@ -1351,7 +1354,7 @@ func (client *Client) writePump() {
 				return
 			}
 			log.Debugf("ping sent")
-		case closeErr := <-client.webSocket.closeC:
+		case closeErr := <-ws.closeC:
 			log.Debugf("closing connection")
 			// Closing connection gracefully
 			if err := conn.WriteControl(
@@ -1365,7 +1368,7 @@ func (client *Client) writePump() {
 			// Passing nil will also not call onDisconnected.
 			closure(nil)
 			return
-		case closed, ok := <-client.webSocket.forceCloseC:
+		case closed, ok := <-ws.forceCloseC:
 			log.Debugf("handling forced close signal")
 			// Read pump sent a forceClose signal (reading failed -> aborting the connection)
 			if !ok || closed != nil {
@@ -1377,8 +1380,8 @@ func (client *Client) writePump() {
 	}
 }
 
-func (client *Client) readPump() {
-	conn := client.webSocket.connection
+func (client *Client) readPump(ws *WebSocket) {
+	conn := ws.connection
 	_ = conn.SetReadDeadline(client.getReadTimeout())
 	conn.SetPongHandler(func(string) error {
 		log.Debugf("pong received")
@@ -1390,8 +1393,10 @@ func (client *Client) readPump() {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure) {
 				client.error(fmt.Errorf("read failed: %w", err))
 			}
-			// Notify writePump of error. Forced close will be handled there
-			client.webSocket.forceCloseC <- err
+			// Notify this connection's writePump of the error. Forced close
+			// will be handled there. After a reconnection client.webSocket is
+			// another connection, which this error must not tear down.
+			ws.forceCloseC <- err
 			return
 		}
 
@@ -1408,12 +1413,13 @@ func (client *Client) readPump() {
 
 // Frees internal resources after a websocket connection was signaled to be closed.
 // From this moment onwards, no new messages may be sent.
-func (client *Client) cleanup() {
-	client.setConnected(false)
-	ws := &client.webSocket
+func (client *Client) cleanup(ws *WebSocket) {
 	_ = ws.connection.Close()
 	client.mutex.Lock()
 	defer client.mutex.Unlock()
+	if client.webSocket == ws {
+		client.connected = false
+	}
 	ws.sendMutex.Lock()
 	defer ws.sendMutex.Unlock()
 	if ws.closed {
@@ -1473,12 +1479,12 @@ func (client *Client) IsConnected() bool {
 // is: a caller that loses the race gets an error instead of taking the process
 // down on a closed channel.
 func (client *Client) Write(data []byte) error {
-	if !client.IsConnected() {
+	client.mutex.Lock()
+	connected, ws := client.connected, client.webSocket
+	client.mutex.Unlock()
+	if !connected {
 		return fmt.Errorf("client is currently not connected, cannot send data")
 	}
-	// Pointer: WebSocket is a value field, and the guard has to act on the
-	// client's own socket rather than on a copy of it.
-	ws := &client.webSocket
 	ws.sendMutex.Lock()
 	defer ws.sendMutex.Unlock()
 	if ws.closed {
@@ -1531,8 +1537,7 @@ func (client *Client) Start(urlStr string) error {
 
 	// The id of the charge point is the final path element
 	id := path.Base(url.Path)
-	client.url = *url
-	client.webSocket = WebSocket{
+	webSocket := &WebSocket{
 		connection: ws,
 		id:         id,
 		// Room to absorb a burst while the writePump drains; the send itself is
@@ -1543,11 +1548,15 @@ func (client *Client) Start(urlStr string) error {
 		tlsConnectionState: resp.TLS,
 	}
 	log.Infof("connected to server as %s", id)
+	client.mutex.Lock()
+	client.url = *url
+	client.webSocket = webSocket
 	client.reconnectC = make(chan struct{})
-	client.setConnected(true)
+	client.connected = true
+	client.mutex.Unlock()
 	//Start reader and write routine
-	go client.writePump()
-	go client.readPump()
+	go client.writePump(webSocket)
+	go client.readPump(webSocket)
 	return nil
 }
 
@@ -1557,10 +1566,15 @@ func (client *Client) Stop() {
 	if client.connected {
 		client.connected = false
 		// Send signal for gracefully shutting down the connection
-		select {
-		case client.webSocket.closeC <- websocket.CloseError{Code: websocket.CloseNormalClosure, Text: ""}:
-		default:
+		ws := client.webSocket
+		ws.sendMutex.Lock()
+		if !ws.closed {
+			select {
+			case ws.closeC <- websocket.CloseError{Code: websocket.CloseNormalClosure, Text: ""}:
+			default:
+			}
 		}
+		ws.sendMutex.Unlock()
 	}
 	client.mutex.Unlock()
 	// Notify reconnection goroutine to stop (if any)
