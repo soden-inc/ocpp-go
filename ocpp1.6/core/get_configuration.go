@@ -10,7 +10,7 @@ const GetConfigurationFeatureName = "GetConfiguration"
 
 // Contains information about a specific configuration key. It is returned in GetConfigurationConfirmation
 type ConfigurationKey struct {
-	Key      string  `json:"key" validate:"required,max=50"`
+	Key      string  `json:"key" validate:"max=50"`
 	Readonly bool    `json:"readonly"`
 	Value    *string `json:"value,omitempty" validate:"omitempty,max=500"`
 }

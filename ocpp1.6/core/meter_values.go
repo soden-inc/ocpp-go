@@ -14,7 +14,7 @@ const MeterValuesFeatureName = "MeterValues"
 type MeterValuesRequest struct {
 	ConnectorId   int                `json:"connectorId" validate:"gte=0"`
 	TransactionId *int               `json:"transactionId,omitempty"`
-	MeterValue    []types.MeterValue `json:"meterValue" validate:"required,min=1,dive"`
+	MeterValue    []types.MeterValue `json:"meterValue" validate:"required,dive"`
 }
 
 // This field definition of the Authorize confirmation payload, sent by the Charge Point to the Central System in response to an AuthorizeRequest.

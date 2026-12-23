@@ -178,7 +178,7 @@ func (suite *OcppV16TestSuite) TestErrorCodesIndependentOfOtherVersions() {
 	err := suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1234","Heartbeat",[]]`))
 	require.Error(t, err)
 	// Missing required field
-	err = suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1235","BootNotification",{"chargePointModel":"model1"}]`))
+	err = suite.mockWsServer.MessageHandler(channel, []byte(`[2,"1235","StartTransaction",{"connectorId":1,"idTag":"tag1","meterStart":0}]`))
 	require.Error(t, err)
 	require.Len(t, written, 2)
 	assert.Regexp(t, `^\[4,"1234","FormationViolation",`, written[0])

@@ -32,7 +32,7 @@ func isValidDataTransferStatus(fl validator.FieldLevel) bool {
 
 // The field definition of the DataTransfer request payload sent by an endpoint to ther other endpoint.
 type DataTransferRequest struct {
-	VendorId  string      `json:"vendorId" validate:"required,max=255"`
+	VendorId  string      `json:"vendorId" validate:"max=255"`
 	MessageId string      `json:"messageId,omitempty" validate:"max=50"`
 	Data      interface{} `json:"data,omitempty"`
 }

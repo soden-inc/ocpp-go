@@ -94,6 +94,8 @@ func (suite *OcppV16TestSuite) TestSampledValueValidation() {
 		{types.SampledValue{Value: "value", Context: types.ReadingContextTransactionEnd, Format: types.ValueFormatRaw}, true},
 		{types.SampledValue{Value: "value", Context: types.ReadingContextTransactionEnd}, true},
 		{types.SampledValue{Value: "value"}, true},
+		{types.SampledValue{Value: ""}, true},
+		{types.SampledValue{Value: "20.5", Unit: types.UnitOfMeasureCelcius}, true},
 		{types.SampledValue{Value: "value", Context: "invalidContext"}, false},
 		{types.SampledValue{Value: "value", Format: "invalidFormat"}, false},
 		{types.SampledValue{Value: "value", Measurand: "invalidMeasurand"}, false},
@@ -108,7 +110,7 @@ func (suite *OcppV16TestSuite) TestMeterValueValidation() {
 	var testTable = []GenericTestEntry{
 		{types.MeterValue{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{{Value: "value"}, {Value: "value2", Unit: types.UnitOfMeasureKW}}}, true},
 		{types.MeterValue{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{{Value: "value"}}}, true},
-		{types.MeterValue{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{}}, false},
+		{types.MeterValue{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{}}, true},
 		{types.MeterValue{Timestamp: types.NewDateTime(time.Now())}, false},
 		{types.MeterValue{SampledValue: []types.SampledValue{{Value: "value"}}}, false},
 	}
