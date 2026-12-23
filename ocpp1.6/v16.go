@@ -3,6 +3,7 @@ package ocpp16
 
 import (
 	"crypto/tls"
+	"errors"
 	"net"
 
 	"github.com/lorenzodonini/ocpp-go/internal/callbackqueue"
@@ -292,4 +293,18 @@ func NewCentralSystem(endpoint *ocppj.Server, server ws.WsServer) CentralSystem 
 		cs.handleCanceledRequest(clientID, request, err)
 	})
 	return &cs
+}
+
+// handlerErrorDescription is the description of the CallError sent when a handler fails with an error that is
+// not an *ocpp.Error. The text of such errors is internal to the application and is not sent to the other endpoint.
+const handlerErrorDescription = "internal error while handling the request"
+
+// handlerErrorResponse returns the error code and description to report to the other endpoint for an error returned
+// by a request handler. A handler that wants to send a specific code and description returns an *ocpp.Error.
+func handlerErrorResponse(err error) (ocpp.ErrorCode, string) {
+	var ocppErr *ocpp.Error
+	if errors.As(err, &ocppErr) {
+		return ocppErr.Code, ocppErr.Description
+	}
+	return ocppj.InternalError, handlerErrorDescription
 }
