@@ -1160,6 +1160,9 @@ type WsClient interface {
 	Stop()
 	// Errors returns a channel for error messages. If it doesn't exist it es created.
 	// The channel is closed by the client when stopped.
+	//
+	// Errors are reported without blocking: if the channel's buffer is full, the error is
+	// dropped (it is still logged).
 	Errors() <-chan error
 	// Sets a callback function for all incoming messages.
 	SetMessageHandler(handler func(data []byte) error)
@@ -1218,6 +1221,7 @@ type Client struct {
 	onReconnected  func()
 	mutex          sync.Mutex
 	errC           chan error
+	errMutex       sync.Mutex
 	reconnectC     chan struct{} // used for signaling, that a reconnection attempt should be interrupted
 }
 
@@ -1619,23 +1623,34 @@ func (client *Client) Stop() {
 		client.reconnectC = nil
 	}
 	client.mutex.Unlock()
+	client.errMutex.Lock()
 	if client.errC != nil {
 		close(client.errC)
 		client.errC = nil
 	}
+	client.errMutex.Unlock()
 	// Wait for connection to actually close
 }
 
+// error reports err on the error channel, if one was requested, without
+// blocking (see Server.error).
 func (client *Client) error(err error) {
 	log.Error(err)
+	client.errMutex.Lock()
+	defer client.errMutex.Unlock()
 	if client.errC != nil {
-		client.errC <- err
+		select {
+		case client.errC <- err:
+		default:
+		}
 	}
 }
 
 func (client *Client) Errors() <-chan error {
+	client.errMutex.Lock()
+	defer client.errMutex.Unlock()
 	if client.errC == nil {
-		client.errC = make(chan error, 1)
+		client.errC = make(chan error, errorChannelSize)
 	}
 	return client.errC
 }

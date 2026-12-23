@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,4 +152,34 @@ func TestClientStopTwice(t *testing.T) {
 	require.NoError(t, cl.Start(u))
 	require.True(t, cl.IsConnected())
 	cl.Stop()
+}
+
+// An application that requested Errors() but does not read it must not stall
+// the client's read loop.
+func TestClientUnreadErrorsDoNotStallReads(t *testing.T) {
+	u, _ := testUpgradeServer(t, func(n int, c *websocket.Conn) {
+		for i := 0; i < 100; i++ {
+			_ = c.WriteMessage(websocket.TextMessage, []byte("bad"))
+		}
+		_ = c.WriteMessage(websocket.TextMessage, []byte("good"))
+		readUntilClosed(c)
+	})
+	cl := NewClient()
+	cl.SetRequestedSubProtocol(defaultSubProtocol)
+	good := make(chan struct{}, 1)
+	cl.SetMessageHandler(func(data []byte) error {
+		if string(data) == "good" {
+			good <- struct{}{}
+			return nil
+		}
+		return errors.New("rejected")
+	})
+	_ = cl.Errors() // never read
+	require.NoError(t, cl.Start(u))
+	defer cl.Stop()
+	select {
+	case <-good:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client read loop stalled while reporting an error")
+	}
 }
