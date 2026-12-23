@@ -438,7 +438,9 @@ func TestServerStopConnection(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, wsClient.IsConnected())
 	time.Sleep(100 * time.Millisecond)
+	wsServer.connMutex.RLock()
 	assert.Empty(t, wsServer.connections)
+	wsServer.connMutex.RUnlock()
 	// Client will attempt to reconnect under the hood, but test finishes before this can happen
 	// Cleanup
 	wsClient.Stop()
@@ -497,7 +499,9 @@ func TestWebsocketServerStopAllConnections(t *testing.T) {
 		c.Stop()
 	}
 	time.Sleep(100 * time.Millisecond)
+	wsServer.connMutex.RLock()
 	assert.Empty(t, wsServer.connections)
+	wsServer.connMutex.RUnlock()
 }
 
 func TestWebsocketClientConnectionBreak(t *testing.T) {
