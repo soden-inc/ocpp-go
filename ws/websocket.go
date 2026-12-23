@@ -673,8 +673,9 @@ func (server *Server) readPump(ws *WebSocket) {
 			var channel Channel = ws
 			err = server.messageHandler(channel, message)
 			if err != nil {
+				// The message was received, so the peer is alive: report the
+				// error and still extend the read deadline below.
 				server.error(fmt.Errorf("handling failed for %s: %w", ws.ID(), err))
-				continue
 			}
 		}
 		_ = conn.SetReadDeadline(server.getReadTimeout())

@@ -194,3 +194,27 @@ func TestServerStopWhileReportingErrors(t *testing.T) {
 	// Let the pumps of the closed connections report their last errors.
 	time.Sleep(200 * time.Millisecond)
 }
+
+// A message whose handler returns an error still shows that the peer is alive:
+// it must extend the read deadline like any other message.
+func TestServerHandlerErrorExtendsReadDeadline(t *testing.T) {
+	s := newTestServer()
+	s.SetTimeoutConfig(ServerTimeoutConfig{WriteWait: time.Second, PingWait: 500 * time.Millisecond})
+	s.SetMessageHandler(func(ws Channel, data []byte) error { return fmt.Errorf("rejected") })
+	disconnected := make(chan struct{}, 1)
+	s.SetDisconnectedClientHandler(func(ws Channel) { disconnected <- struct{}{} })
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	// Send a frame every 100ms for three times the ping wait.
+	for i := 0; i < 15; i++ {
+		require.NoError(t, c.WriteMessage(websocket.TextMessage, []byte("x")))
+		select {
+		case <-disconnected:
+			t.Fatalf("connection dropped after %d messages although the peer kept sending", i+1)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
