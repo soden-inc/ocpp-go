@@ -688,3 +688,45 @@ func TestServerDisconnectOfClosedConnectionBeforeConnectOfNext(t *testing.T) {
 	// The new connection is registered and usable.
 	require.NoError(t, s.Write("cp1", []byte("hello")))
 }
+
+// A new connection that replaces one whose peer stopped reading is served
+// promptly, not after the old connection's write timeout.
+func TestServerTakeoverOfStalledConnectionIsPrompt(t *testing.T) {
+	s := newTestServer()
+	cfg := NewServerTimeoutConfig()
+	cfg.WriteWait = 4 * time.Second
+	s.SetTimeoutConfig(cfg)
+	s.SetMessageHandler(func(ws Channel, data []byte) error { return s.Write(ws.ID(), data) })
+	connected := make(chan Channel, 2)
+	s.SetNewClientHandler(func(ws Channel) { connected <- ws })
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 10*time.Second); <-done }()
+
+	// The old peer completes the handshake and never reads.
+	old := dialTestServer(t, port, "cp1")
+	defer old.Close()
+	<-connected
+	if tc, ok := old.UnderlyingConn().(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096)
+	}
+	big := make([]byte, 512*1024)
+	for i := 0; i < 8; i++ {
+		_ = s.Write("cp1", big) // fills the socket buffers; the write pump blocks
+	}
+	time.Sleep(300 * time.Millisecond)
+
+	start := time.Now()
+	nc := dialTestServer(t, port, "cp1")
+	defer nc.Close()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("new connection never announced")
+	}
+	require.NoError(t, nc.WriteMessage(websocket.TextMessage, []byte("ping")))
+	_ = nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, msg, err := nc.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(msg))
+	require.Less(t, time.Since(start), 2*time.Second, "new connection was served only after %v", time.Since(start))
+}

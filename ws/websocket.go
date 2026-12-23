@@ -698,11 +698,16 @@ out:
 		// Politely close the old connection (WriteControl is documented safe
 		// for concurrent use with the old connection's pumps), then
 		// force-close it so its pumps exit and run cleanupConnection — whose
-		// pointer guard keeps it from deleting the new entry.
-		_ = oldWs.connection.WriteControl(websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "replaced by a new connection with the same ID"),
-			time.Now().Add(server.timeoutConfig.WriteWait))
-		_ = oldWs.connection.Close()
+		// pointer guard keeps it from deleting the new entry. This happens in
+		// the background: if the old peer stopped reading, WriteControl waits
+		// up to WriteWait for the write pump's pending write, and the new
+		// connection must not wait for that.
+		go func(old *WebSocket) {
+			_ = old.connection.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "replaced by a new connection with the same ID"),
+				time.Now().Add(server.timeoutConfig.WriteWait))
+			_ = old.connection.Close()
+		}(oldWs)
 	}
 	// Whether the old connection was replaced here or is still being cleaned
 	// up after it closed on its own (its entry stays in the map until its
