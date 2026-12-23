@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -737,8 +738,21 @@ func (server *Server) readPump(ws *WebSocket) {
 		}
 
 		if server.messageHandler != nil {
-			var channel Channel = ws
-			err = server.messageHandler(channel, message)
+			panicked, err := server.handleMessage(ws, message)
+			if panicked {
+				// The handler's state for this connection is unknown: close
+				// only this connection and stop reading from it.
+				server.error(fmt.Errorf("handling failed for %s: %w", ws.ID(), err))
+				ws.sendMutex.Lock()
+				if !ws.closed {
+					select {
+					case ws.closeC <- websocket.CloseError{Code: websocket.CloseInternalServerErr, Text: "internal error"}:
+					default:
+					}
+				}
+				ws.sendMutex.Unlock()
+				return
+			}
 			if err != nil {
 				// The message was received, so the peer is alive: report the
 				// error and still extend the read deadline below.
@@ -747,6 +761,20 @@ func (server *Server) readPump(ws *WebSocket) {
 		}
 		_ = conn.SetReadDeadline(server.getReadTimeout())
 	}
+}
+
+// handleMessage invokes the message handler. A panic in the handler is
+// recovered and returned as an error, so that it affects only the connection
+// whose message was being handled rather than the whole process.
+func (server *Server) handleMessage(ws *WebSocket, message []byte) (panicked bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("message handler panicked for %s: %v\n%s", ws.ID(), r, debug.Stack())
+			err = fmt.Errorf("message handler panicked: %v", r)
+			panicked = true
+		}
+	}()
+	return false, server.messageHandler(ws, message)
 }
 
 func (server *Server) writePump(ws *WebSocket) {

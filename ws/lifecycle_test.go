@@ -358,3 +358,49 @@ func TestServerAddrDuringStart(t *testing.T) {
 	stopWithin(t, s, 5*time.Second)
 	<-done
 }
+
+// A panic raised by the message handler is contained to the connection whose
+// message was being handled: that connection is closed with an internal-error
+// close code, the error is reported, and other connections keep being served.
+func TestServerMessageHandlerPanicClosesOnlyThatConnection(t *testing.T) {
+	s := newTestServer()
+	s.SetMessageHandler(func(ws Channel, data []byte) error {
+		if string(data) == "panic" {
+			panic("handler failure")
+		}
+		return s.Write(ws.ID(), data)
+	})
+	disconnected := make(chan string, 2)
+	s.SetDisconnectedClientHandler(func(ws Channel) { disconnected <- ws.ID() })
+	errC := s.Errors()
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	bad := dialTestServer(t, port, "bad")
+	defer bad.Close()
+	good := dialTestServer(t, port, "good")
+	defer good.Close()
+
+	require.NoError(t, bad.WriteMessage(websocket.TextMessage, []byte("panic")))
+	_ = bad.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, err := bad.ReadMessage()
+	require.True(t, websocket.IsCloseError(err, websocket.CloseInternalServerErr), "unexpected close of the failing connection: %v", err)
+	select {
+	case id := <-disconnected:
+		require.Equal(t, "bad", id)
+	case <-time.After(3 * time.Second):
+		t.Fatal("failing connection was not reported as disconnected")
+	}
+	select {
+	case err := <-errC:
+		require.ErrorContains(t, err, "panicked")
+	case <-time.After(time.Second):
+		t.Fatal("panic was not reported on the error channel")
+	}
+
+	require.NoError(t, good.WriteMessage(websocket.TextMessage, []byte("hello")))
+	_ = good.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, msg, err := good.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "hello", string(msg))
+}
