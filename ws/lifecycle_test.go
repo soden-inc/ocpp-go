@@ -895,3 +895,14 @@ func TestServerConnectionStoppedWhileWaitingIsNotAnnounced(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	require.Equal(t, []string{"connect(cp1#1)", "disconnect(cp1#1)"}, rec.snapshot())
 }
+
+// A server without configured subprotocols accepts any: the subprotocol it
+// picked must be confirmed in the handshake response.
+func TestServerWithoutSubprotocolsConfirmsClientChoice(t *testing.T) {
+	s := NewServer()
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	require.Equal(t, defaultSubProtocol, c.Subprotocol())
+}
