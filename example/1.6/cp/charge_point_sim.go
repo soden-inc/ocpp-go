@@ -82,7 +82,7 @@ func exampleRoutine(chargePoint ocpp16.ChargePoint, stateHandler *ChargePointHan
 	// Notify connector status
 	updateStatus(stateHandler, 0, core.ChargePointStatusAvailable)
 	// Security event
-	_, err = chargePoint.SecurityEventNotification("Event", types.Now())
+	_, err = chargePoint.SecurityEventNotification("Event", types.NewDateTime(time.Now()))
 	checkError(err)
 	// Send log notification
 	_, err = chargePoint.LogStatusNotification(logging.UploadLogStatusUploading, 1)
