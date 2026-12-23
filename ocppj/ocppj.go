@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"sync/atomic"
 
 	"github.com/lorenzodonini/ocpp-go/logging"
 
@@ -18,8 +19,8 @@ import (
 // The validator, used for validating incoming/outgoing OCPP messages.
 var Validate = validator.New()
 
-// The internal validation settings. Enabled by default.
-var validationEnabled bool
+// The internal validation settings. Enabled (1) by default. Accessed atomically.
+var validationEnabled int32
 
 // The internal verbose logger
 var log logging.Logger
@@ -29,7 +30,7 @@ var EscapeHTML = true
 func init() {
 	_ = Validate.RegisterValidation("errorCode", IsErrorCodeValid)
 	log = &logging.VoidLogger{}
-	validationEnabled = true
+	validationEnabled = 1
 }
 
 // Sets a custom Logger implementation, allowing the ocpp-j package to log events.
@@ -58,7 +59,15 @@ func SetHTMLEscape(flag bool) {
 // ⚠️ Use at your own risk! When disabled, outgoing and incoming OCPP messages will not be validated anymore,
 // potentially leading to errors.
 func SetMessageValidation(enabled bool) {
-	validationEnabled = enabled
+	var v int32
+	if enabled {
+		v = 1
+	}
+	atomic.StoreInt32(&validationEnabled, v)
+}
+
+func isValidationEnabled() bool {
+	return atomic.LoadInt32(&validationEnabled) == 1
 }
 
 // MessageType identifies the type of message exchanged between two OCPP endpoints.
@@ -423,6 +432,22 @@ func parseRawJsonConfirmation(raw interface{}, confirmationType reflect.Type) (o
 	return result, nil
 }
 
+// validateIncoming validates a CALL or CALLRESULT received from the peer, unless message validation is disabled.
+func (endpoint *Endpoint) validateIncoming(message interface{}, messageId string, feature string) *ocpp.Error {
+	if !isValidationEnabled() {
+		return nil
+	}
+	err := Validate.Struct(message)
+	if err == nil {
+		return nil
+	}
+	validationErrors, ok := err.(validator.ValidationErrors)
+	if !ok {
+		return ocpp.NewError(GenericError, err.Error(), messageId)
+	}
+	return endpoint.errorFromValidation(validationErrors, messageId, feature)
+}
+
 // Parses an OCPP-J message. The function expects an array of elements, as contained in the JSON message.
 //
 // Pending requests are automatically cleared, in case the received message is a CallResponse or CallError.
@@ -465,9 +490,8 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			Action:        action,
 			Payload:       request,
 		}
-		err = Validate.Struct(call)
-		if err != nil {
-			return nil, endpoint.errorFromValidation(err.(validator.ValidationErrors), uniqueId, action)
+		if validationErr := endpoint.validateIncoming(call, uniqueId, action); validationErr != nil {
+			return nil, validationErr
 		}
 		return &call, nil
 	} else if typeId == CALL_RESULT {
@@ -489,9 +513,8 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			UniqueId:      uniqueId,
 			Payload:       confirmation,
 		}
-		err = Validate.Struct(callResult)
-		if err != nil {
-			return nil, endpoint.errorFromValidation(err.(validator.ValidationErrors), uniqueId, request.GetFeatureName())
+		if validationErr := endpoint.validateIncoming(callResult, uniqueId, request.GetFeatureName()); validationErr != nil {
+			return nil, validationErr
 		}
 		return &callResult, nil
 	} else if typeId == CALL_ERROR {
@@ -525,9 +548,11 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 		}
 		// The error code is not checked against the known codes: whatever the peer reports
 		// is delivered to the application, which is still waiting for an answer to its request.
-		err := Validate.StructExcept(callError, "ErrorCode")
-		if err != nil {
-			return nil, endpoint.errorFromValidation(err.(validator.ValidationErrors), uniqueId, "")
+		if isValidationEnabled() {
+			err := Validate.StructExcept(callError, "ErrorCode")
+			if err != nil {
+				return nil, endpoint.errorFromValidation(err.(validator.ValidationErrors), uniqueId, "")
+			}
 		}
 		return &callError, nil
 	} else {
@@ -553,7 +578,7 @@ func (endpoint *Endpoint) CreateCall(request ocpp.Request) (*Call, error) {
 		Action:        action,
 		Payload:       request,
 	}
-	if validationEnabled {
+	if isValidationEnabled() {
 		err := Validate.Struct(call)
 		if err != nil {
 			return nil, err
@@ -576,7 +601,7 @@ func (endpoint *Endpoint) CreateCallResult(confirmation ocpp.Response, uniqueId 
 		UniqueId:      uniqueId,
 		Payload:       confirmation,
 	}
-	if validationEnabled {
+	if isValidationEnabled() {
 		err := Validate.Struct(callResult)
 		if err != nil {
 			return nil, err
@@ -594,7 +619,7 @@ func (endpoint *Endpoint) CreateCallError(uniqueId string, code ocpp.ErrorCode, 
 		ErrorDescription: description,
 		ErrorDetails:     details,
 	}
-	if validationEnabled {
+	if isValidationEnabled() {
 		err := Validate.Struct(callError)
 		if err != nil {
 			return nil, err

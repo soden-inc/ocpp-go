@@ -625,6 +625,24 @@ func (suite *OcppJTestSuite) TestHandleFailedResponseNilError() {
 	suite.mockClient.AssertCalled(t, "Write", []byte(`[4,"1234","GenericError","failed to send response",{}]`))
 }
 
+func (suite *OcppJTestSuite) TestParseMessageNoValidation() {
+	t := suite.T()
+	messageId := "12345"
+	mockRequest := newMockRequest("testValue")
+	// Temporarily disable message validation
+	ocppj.SetMessageValidation(false)
+	defer ocppj.SetMessageValidation(true)
+	// Request violating its constraints (mockValue longer than 10)
+	message, err := suite.chargePoint.ParseMessage([]interface{}{float64(ocppj.CALL), messageId, MockFeatureName, map[string]interface{}{"mockValue": "a value that is too long"}}, suite.chargePoint.RequestState)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	// Response violating its constraints (mockValue shorter than 5)
+	suite.chargePoint.RequestState.AddPendingRequest(messageId, mockRequest)
+	message, err = suite.chargePoint.ParseMessage([]interface{}{float64(ocppj.CALL_RESULT), messageId, map[string]interface{}{"mockValue": "abc"}}, suite.chargePoint.RequestState)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+}
+
 func (suite *OcppJTestSuite) TestParseMessageInvalidCall() {
 	t := suite.T()
 	mockMessage := make([]interface{}, 3)
