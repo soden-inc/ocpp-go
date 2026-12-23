@@ -31,7 +31,7 @@ func (suite *OcppV2TestSuite) TestUnlockConnectorResponseValidation() {
 		{remotecontrol.UnlockConnectorResponse{Status: remotecontrol.UnlockStatusUnlocked}, true},
 		{remotecontrol.UnlockConnectorResponse{}, false},
 		{remotecontrol.UnlockConnectorResponse{Status: "invalidUnlockStatus", StatusInfo: &types.StatusInfo{ReasonCode: "200"}}, false},
-		{remotecontrol.UnlockConnectorResponse{Status: remotecontrol.UnlockStatusUnlocked, StatusInfo: &types.StatusInfo{}}, false},
+		{remotecontrol.UnlockConnectorResponse{Status: remotecontrol.UnlockStatusUnlocked, StatusInfo: &types.StatusInfo{}}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, responseTable)
 }

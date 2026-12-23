@@ -16,8 +16,8 @@ func (suite *OcppV2TestSuite) TestCertificateSignedRequestValidation() {
 	var testTable = []GenericTestEntry{
 		{security.CertificateSignedRequest{CertificateChain: "sampleCert", TypeOfCertificate: types.ChargingStationCert}, true},
 		{security.CertificateSignedRequest{CertificateChain: "sampleCert"}, true},
-		{security.CertificateSignedRequest{CertificateChain: ""}, false},
-		{security.CertificateSignedRequest{}, false},
+		{security.CertificateSignedRequest{CertificateChain: ""}, true}, // valid by the OCPP 2.0.1 schema
+		{security.CertificateSignedRequest{}, true},                     // valid by the OCPP 2.0.1 schema
 		{security.CertificateSignedRequest{CertificateChain: newLongString(100001)}, false},
 		{security.CertificateSignedRequest{CertificateChain: "sampleCert", TypeOfCertificate: "invalidCertificateType"}, false},
 	}
@@ -31,7 +31,7 @@ func (suite *OcppV2TestSuite) TestCertificateSignedConfirmationValidation() {
 		{security.CertificateSignedResponse{Status: security.CertificateSignedStatusAccepted}, true},
 		{security.CertificateSignedResponse{Status: security.CertificateSignedStatusRejected}, true},
 		{security.CertificateSignedResponse{Status: "invalidCertificateSignedStatus"}, false},
-		{security.CertificateSignedResponse{Status: security.CertificateSignedStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, false},
+		{security.CertificateSignedResponse{Status: security.CertificateSignedStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, true}, // valid by the OCPP 2.0.1 schema
 		{security.CertificateSignedResponse{}, false},
 	}
 	ExecuteGenericTestTable(t, testTable)

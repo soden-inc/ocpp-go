@@ -58,12 +58,14 @@ type SetMonitoringResult struct {
 // The field definition of the SetVariableMonitoring request payload sent by the CSMS to the Charging Station.
 type SetVariableMonitoringRequest struct {
 	MonitoringData []SetMonitoringData `json:"setMonitoringData" validate:"required,min=1,dive"` // List of MonitoringData containing monitoring settings.
+	CustomData     *types.CustomData   `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the SetVariableMonitoring response payload, sent by the Charging Station to the CSMS in response to a SetVariableMonitoringRequest.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type SetVariableMonitoringResponse struct {
 	MonitoringResult []SetMonitoringResult `json:"setMonitoringResult" validate:"required,min=1,dive"` //  List of result statuses per monitor.
+	CustomData       *types.CustomData     `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS may request the Charging Station to set monitoring triggers on Variables. Multiple triggers can be

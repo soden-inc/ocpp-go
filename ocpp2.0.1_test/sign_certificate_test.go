@@ -17,7 +17,7 @@ func (suite *OcppV2TestSuite) TestSignCertificateRequestValidation() {
 		{security.SignCertificateRequest{CSR: "deadc0de", CertificateType: types.ChargingStationCert}, true},
 		{security.SignCertificateRequest{CSR: "deadc0de", CertificateType: types.V2GCertificate}, true},
 		{security.SignCertificateRequest{CSR: "deadc0de"}, true},
-		{security.SignCertificateRequest{}, false},
+		{security.SignCertificateRequest{}, true}, // valid by the OCPP 2.0.1 schema
 		{security.SignCertificateRequest{CSR: "deadc0de", CertificateType: "invalidType"}, false},
 	}
 	ExecuteGenericTestTable(suite.T(), requestTable)
@@ -29,7 +29,7 @@ func (suite *OcppV2TestSuite) TestSignCertificateConfirmationValidation() {
 		{security.SignCertificateResponse{Status: types.GenericStatusAccepted, StatusInfo: types.NewStatusInfo("200", "")}, true},
 		{security.SignCertificateResponse{Status: types.GenericStatusAccepted}, true},
 		{security.SignCertificateResponse{}, false},
-		{security.SignCertificateResponse{Status: types.GenericStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, false},
+		{security.SignCertificateResponse{Status: types.GenericStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, true}, // valid by the OCPP 2.0.1 schema
 		{security.SignCertificateResponse{Status: "invalidStatus", StatusInfo: types.NewStatusInfo("200", "")}, false},
 	}
 	ExecuteGenericTestTable(t, confirmationTable)

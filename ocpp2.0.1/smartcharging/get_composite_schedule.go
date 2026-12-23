@@ -29,9 +29,24 @@ func isValidGetCompositeScheduleStatus(fl validator.FieldLevel) bool {
 	}
 }
 
+// CompositeSchedule is the OCPP 2.0.1 CompositeScheduleType.
+//
+// The CompositeScheduleType fields are not validated, so that responses that were accepted before these
+// fields existed are still accepted.
 type CompositeSchedule struct {
-	StartDateTime    *types.DateTime         `json:"startDateTime,omitempty" validate:"omitempty"`
+	// Deprecated: not part of the OCPP 2.0.1 CompositeScheduleType. Use ScheduleStart instead.
+	// It is only sent when set, and never filled by a peer that follows the specification.
+	StartDateTime *types.DateTime `json:"startDateTime,omitempty" validate:"omitempty"`
+	// Deprecated: not part of the OCPP 2.0.1 CompositeScheduleType. Use ChargingRateUnit,
+	// ChargingSchedulePeriod and Duration instead. It is only sent when set, and never filled by a peer
+	// that follows the specification.
 	ChargingSchedule *types.ChargingSchedule `json:"chargingSchedule,omitempty" validate:"omitempty"`
+
+	EvseID                 int                            `json:"evseId" validate:"-"`                           // The EVSE for which the schedule is requested. 0 is the whole Charging Station.
+	Duration               int                            `json:"duration" validate:"-"`                         // Duration of the schedule in seconds.
+	ScheduleStart          *types.DateTime                `json:"scheduleStart,omitempty" validate:"-"`          // Date and time at which the schedule becomes active. All time measurements within the schedule are relative to this timestamp.
+	ChargingRateUnit       types.ChargingRateUnitType     `json:"chargingRateUnit,omitempty" validate:"-"`       // The unit of measure the limits are expressed in.
+	ChargingSchedulePeriod []types.ChargingSchedulePeriod `json:"chargingSchedulePeriod,omitempty" validate:"-"` // List of charging schedule periods.
 }
 
 // The field definition of the GetCompositeSchedule request payload sent by the CSMS to the Charging System.
@@ -39,14 +54,19 @@ type GetCompositeScheduleRequest struct {
 	Duration         int                        `json:"duration" validate:"gte=0"`
 	ChargingRateUnit types.ChargingRateUnitType `json:"chargingRateUnit,omitempty" validate:"omitempty,chargingRateUnit201"`
 	EvseID           int                        `json:"evseId" validate:"gte=0"`
+	CustomData       *types.CustomData          `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the GetCompositeSchedule response payload, sent by the Charging System to the CSMS in response to a GetCompositeScheduleRequest.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type GetCompositeScheduleResponse struct {
-	Status   GetCompositeScheduleStatus `json:"status" validate:"required,getCompositeScheduleStatus"`
-	EvseID   int                        `json:"evseId" validate:"gte=0"`
-	Schedule *CompositeSchedule         `json:"schedule,omitempty" validate:"omitempty"`
+	Status GetCompositeScheduleStatus `json:"status" validate:"required,getCompositeScheduleStatus"`
+	// Deprecated: the OCPP 2.0.1 GetCompositeScheduleResponse has no evseId; it is part of the schedule
+	// (CompositeSchedule.EvseID). The field is neither sent nor received.
+	EvseID     int                `json:"-" validate:"gte=0"`
+	StatusInfo *types.StatusInfo  `json:"statusInfo,omitempty" validate:"-"`
+	Schedule   *CompositeSchedule `json:"schedule,omitempty" validate:"omitempty"`
+	CustomData *types.CustomData  `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS MAY request the Charging System to report the Composite Charging Schedule by sending a GetCompositeScheduleRequest.
@@ -82,6 +102,7 @@ func NewGetCompositeScheduleRequest(duration int, evseId int) *GetCompositeSched
 }
 
 // Creates a new GetCompositeScheduleResponse, containing all required fields. Optional fields may be set afterwards.
+// The evseId is kept for compatibility and is not sent; set the EVSE of the schedule in CompositeSchedule.EvseID.
 func NewGetCompositeScheduleResponse(status GetCompositeScheduleStatus, evseId int) *GetCompositeScheduleResponse {
 	return &GetCompositeScheduleResponse{Status: status, EvseID: evseId}
 }

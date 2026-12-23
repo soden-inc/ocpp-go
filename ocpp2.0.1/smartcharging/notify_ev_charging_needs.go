@@ -79,9 +79,10 @@ type ChargingNeeds struct {
 
 // The field definition of the NotifyEVChargingNeeds request payload sent by the Charging Station to the CSMS.
 type NotifyEVChargingNeedsRequest struct {
-	MaxScheduleTuples *int          `json:"maxScheduleTuples,omitempty" validate:"omitempty,gte=0"`
-	EvseID            int           `json:"evseId" validate:"gt=0"`
-	ChargingNeeds     ChargingNeeds `json:"chargingNeeds" validate:"required"`
+	MaxScheduleTuples *int              `json:"maxScheduleTuples,omitempty" validate:"omitempty,gte=0"`
+	EvseID            int               `json:"evseId" validate:"gte=0"`
+	ChargingNeeds     ChargingNeeds     `json:"chargingNeeds" validate:"required"`
+	CustomData        *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the NotifyEVChargingNeeds response payload, sent by the CSMS to the Charging Station in response to a NotifyEVChargingNeedsRequest.
@@ -91,6 +92,7 @@ type NotifyEVChargingNeedsResponse struct {
 	// It does not imply that the evChargingNeeds can be met with the current charging profile.
 	Status     EVChargingNeedsStatus `json:"status" validate:"required,evChargingNeedsStatus"`
 	StatusInfo *types.StatusInfo     `json:"statusInfo,omitempty" validate:"omitempty,dive"` // Detailed status information.
+	CustomData *types.CustomData     `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // When an EV sends a ChargeParameterDiscoveryReq with with charging needs parameters,

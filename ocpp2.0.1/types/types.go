@@ -2,6 +2,8 @@
 package types
 
 import (
+	"encoding/json"
+
 	"gopkg.in/go-playground/validator.v9"
 
 	"github.com/lorenzodonini/ocpp-go/ocppj"
@@ -30,16 +32,21 @@ const (
 	AuthorizationStatusInvalid            AuthorizationStatus = "Invalid"
 	AuthorizationStatusConcurrentTx       AuthorizationStatus = "ConcurrentTx"
 	AuthorizationStatusNoCredit           AuthorizationStatus = "NoCredit"
-	AuthorizationStatusNotAllowedTypeEVSE AuthorizationStatus = "NotAllowedTypeEVS"
+	AuthorizationStatusNotAllowedTypeEVSE AuthorizationStatus = "NotAllowedTypeEVSE"
 	AuthorizationStatusNotAtThisLocation  AuthorizationStatus = "NotAtThisLocation"
 	AuthorizationStatusNotAtThisTime      AuthorizationStatus = "NotAtThisTime"
 	AuthorizationStatusUnknown            AuthorizationStatus = "Unknown"
 )
 
+// authorizationStatusNotAllowedTypeEVSELegacy is the misspelled value that earlier versions of this
+// package sent for AuthorizationStatusNotAllowedTypeEVSE. It is still accepted when validating, so that
+// messages from peers built on those versions keep being accepted.
+const authorizationStatusNotAllowedTypeEVSELegacy AuthorizationStatus = "NotAllowedTypeEVS"
+
 func isValidAuthorizationStatus(fl validator.FieldLevel) bool {
 	status := AuthorizationStatus(fl.Field().String())
 	switch status {
-	case AuthorizationStatusAccepted, AuthorizationStatusBlocked, AuthorizationStatusExpired, AuthorizationStatusInvalid, AuthorizationStatusConcurrentTx, AuthorizationStatusNoCredit, AuthorizationStatusNotAllowedTypeEVSE, AuthorizationStatusNotAtThisLocation, AuthorizationStatusNotAtThisTime, AuthorizationStatusUnknown:
+	case AuthorizationStatusAccepted, AuthorizationStatusBlocked, AuthorizationStatusExpired, AuthorizationStatusInvalid, AuthorizationStatusConcurrentTx, AuthorizationStatusNoCredit, AuthorizationStatusNotAllowedTypeEVSE, AuthorizationStatusNotAtThisLocation, AuthorizationStatusNotAtThisTime, AuthorizationStatusUnknown, authorizationStatusNotAllowedTypeEVSELegacy:
 		return true
 	default:
 		return false
@@ -70,13 +77,24 @@ func isValidIdTokenType(fl validator.FieldLevel) bool {
 	}
 }
 
+func isValidIdToken(sl validator.StructLevel) {
+	idToken := sl.Current().Interface().(IdToken)
+	// validate required idToken value except `NoAuthorization` type
+	switch idToken.Type {
+	case IdTokenTypeCentral, IdTokenTypeEMAID, IdTokenTypeISO14443, IdTokenTypeISO15693, IdTokenTypeKeyCode, IdTokenTypeLocal, IdTokenTypeMacAddress:
+		if idToken.IdToken == "" {
+			sl.ReportError(idToken.IdToken, "IdToken", "IdToken", "required", "")
+		}
+	}
+}
+
 type AdditionalInfo struct {
-	AdditionalIdToken string `json:"additionalIdToken" validate:"required,max=36"`
-	Type              string `json:"type" validate:"required,max=50"`
+	AdditionalIdToken string `json:"additionalIdToken" validate:"max=36"`
+	Type              string `json:"type" validate:"max=50"`
 }
 
 type IdToken struct {
-	IdToken        string           `json:"idToken" validate:"required,max=36"`
+	IdToken        string           `json:"idToken" validate:"max=36"`
 	Type           IdTokenType      `json:"type" validate:"required,idTokenType"`
 	AdditionalInfo []AdditionalInfo `json:"additionalInfo,omitempty" validate:"omitempty,dive"`
 }
@@ -141,18 +159,18 @@ func isValidHashAlgorithmType(fl validator.FieldLevel) bool {
 // OCSPRequestDataType
 type OCSPRequestDataType struct {
 	HashAlgorithm  HashAlgorithmType `json:"hashAlgorithm" validate:"required,hashAlgorithm"`
-	IssuerNameHash string            `json:"issuerNameHash" validate:"required,max=128"`
-	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"required,max=128"`
-	SerialNumber   string            `json:"serialNumber" validate:"required,max=40"`
-	ResponderURL   string            `json:"responderURL,omitempty" validate:"max=512"`
+	IssuerNameHash string            `json:"issuerNameHash" validate:"max=128"`
+	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"max=128"`
+	SerialNumber   string            `json:"serialNumber" validate:"max=40"`
+	ResponderURL   string            `json:"responderURL" validate:"max=512"`
 }
 
 // CertificateHashDataType
 type CertificateHashData struct {
 	HashAlgorithm  HashAlgorithmType `json:"hashAlgorithm" validate:"required,hashAlgorithm"`
-	IssuerNameHash string            `json:"issuerNameHash" validate:"required,max=128"`
-	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"required,max=128"`
-	SerialNumber   string            `json:"serialNumber" validate:"required,max=40"`
+	IssuerNameHash string            `json:"issuerNameHash" validate:"max=128"`
+	IssuerKeyHash  string            `json:"issuerKeyHash" validate:"max=128"`
+	SerialNumber   string            `json:"serialNumber" validate:"max=40"`
 }
 
 // CertificateHashDataChain
@@ -247,12 +265,24 @@ func isValidMessageFormatType(fl validator.FieldLevel) bool {
 type MessageContent struct {
 	Format   MessageFormatType `json:"format" validate:"required,messageFormat"`
 	Language string            `json:"language,omitempty" validate:"max=8"`
-	Content  string            `json:"content" validate:"required,max=512"`
+	Content  string            `json:"content" validate:"max=512"`
 }
 
 type GroupIdToken struct {
-	IdToken string      `json:"idToken" validate:"required,max=36"`
-	Type    IdTokenType `json:"type" validate:"required,idTokenType"`
+	IdToken        string           `json:"idToken" validate:"max=36"`
+	Type           IdTokenType      `json:"type" validate:"required,idTokenType"`
+	AdditionalInfo []AdditionalInfo `json:"additionalInfo,omitempty" validate:"-"`
+}
+
+func isValidGroupIdToken(sl validator.StructLevel) {
+	groupIdToken := sl.Current().Interface().(GroupIdToken)
+	// validate required idToken value except `NoAuthorization` type
+	switch groupIdToken.Type {
+	case IdTokenTypeCentral, IdTokenTypeEMAID, IdTokenTypeISO14443, IdTokenTypeISO15693, IdTokenTypeKeyCode, IdTokenTypeLocal, IdTokenTypeMacAddress:
+		if groupIdToken.IdToken == "" {
+			sl.ReportError(groupIdToken.IdToken, "IdToken", "IdToken", "required", "")
+		}
+	}
 }
 
 type IdTokenInfo struct {
@@ -263,6 +293,7 @@ type IdTokenInfo struct {
 	Language2           string              `json:"language2,omitempty" validate:"max=8"`
 	GroupIdToken        *GroupIdToken       `json:"groupIdToken,omitempty"`
 	PersonalMessage     *MessageContent     `json:"personalMessage,omitempty"`
+	EvseID              []int               `json:"evseId,omitempty" validate:"omitempty"` // Only used when the IdToken is only valid for one or more specific EVSEs, not for the entire Charging Station.
 }
 
 // NewIdTokenInfo creates an IdTokenInfo. Optional parameters may be set afterwards on the initialized struct.
@@ -272,7 +303,7 @@ func NewIdTokenInfo(status AuthorizationStatus) *IdTokenInfo {
 
 // StatusInfo is an element providing more information about the message status.
 type StatusInfo struct {
-	ReasonCode     string `json:"reasonCode" validate:"required,max=20"`                 // A predefined code for the reason why the status is returned in this response. The string is case- insensitive.
+	ReasonCode     string `json:"reasonCode" validate:"max=20"`                          // A predefined code for the reason why the status is returned in this response. The string is case- insensitive.
 	AdditionalInfo string `json:"additionalInfo,omitempty" validate:"omitempty,max=512"` // Additional text to provide detailed information.
 }
 
@@ -290,21 +321,33 @@ type EVSE struct {
 
 // Component represents a physical or logical component.
 type Component struct {
-	Name     string `json:"name" validate:"required,max=50"`                // Name of the component. Name should be taken from the list of standardized component names whenever possible. Case Insensitive. strongly advised to use Camel Case.
+	Name     string `json:"name" validate:"max=50"`                         // Name of the component. Name should be taken from the list of standardized component names whenever possible. Case Insensitive. strongly advised to use Camel Case.
 	Instance string `json:"instance,omitempty" validate:"omitempty,max=50"` // Name of instance in case the component exists as multiple instances. Case Insensitive. strongly advised to use Camel Case.
 	EVSE     *EVSE  `json:"evse,omitempty" validate:"omitempty"`            // Specifies the EVSE when component is located at EVSE level, also specifies the connector when component is located at Connector level.
 }
 
 // Variable is a reference key to a component-variable.
 type Variable struct {
-	Name     string `json:"name" validate:"required,max=50"`                // Name of the variable. Name should be taken from the list of standardized variable names whenever possible. Case Insensitive. strongly advised to use Camel Case.
+	Name     string `json:"name" validate:"max=50"`                         // Name of the variable. Name should be taken from the list of standardized variable names whenever possible. Case Insensitive. strongly advised to use Camel Case.
 	Instance string `json:"instance,omitempty" validate:"omitempty,max=50"` // Name of instance in case the variable exists as multiple instances. Case Insensitive. strongly advised to use Camel Case.
 }
 
 // ComponentVariable is used to report components, variables and variable attributes and characteristics.
 type ComponentVariable struct {
-	Component Component `json:"component" validate:"required"` // Component for which a report of Variable is requested.
-	Variable  Variable  `json:"variable" validate:"required"`  // Variable for which report is requested.
+	Component Component `json:"component" validate:"required"`          // Component for which a report of Variable is requested.
+	Variable  Variable  `json:"variable,omitempty" validate:"required"` // Variable for which report is requested. Optional: a zero Variable is not sent.
+}
+
+// MarshalJSON omits the optional variable when it is not set, so that a request for all variables
+// of a component is not sent as a request for a variable with an empty name.
+func (cv ComponentVariable) MarshalJSON() ([]byte, error) {
+	if cv.Variable == (Variable{}) {
+		return json.Marshal(struct {
+			Component Component `json:"component"`
+		}{cv.Component})
+	}
+	type componentVariable ComponentVariable
+	return json.Marshal(componentVariable(cv))
 }
 
 // Attribute is an enumeration type used when requesting a variable value.
@@ -478,6 +521,7 @@ type ChargingSchedulePeriod struct {
 	StartPeriod  int     `json:"startPeriod" validate:"gte=0"`
 	Limit        float64 `json:"limit" validate:"gte=0"`
 	NumberPhases *int    `json:"numberPhases,omitempty" validate:"omitempty,gte=0"`
+	PhaseToUse   *int    `json:"phaseToUse,omitempty" validate:"omitempty"` // Values 1..3. Used if numberPhases=1 and the EVSE is capable of switching the phase connected to the EV.
 }
 
 func NewChargingSchedulePeriod(startPeriod int, limit float64) ChargingSchedulePeriod {
@@ -682,10 +726,10 @@ func isValidEncodingMethod(fl validator.FieldLevel) bool {
 }
 
 type SignedMeterValue struct {
-	SignedMeterData string `json:"signedMeterData" validate:"required,max=2500"` // Base64 encoded, contains the signed data which might contain more then just the meter value. It can contain information like timestamps, reference to a customer etc.
-	SigningMethod   string `json:"signingMethod" validate:"required,max=50"`     // Method used to create the digital signature.
-	EncodingMethod  string `json:"encodingMethod" validate:"required,max=50"`    // Method used to encode the meter values before applying the digital signature algorithm.
-	PublicKey       string `json:"publicKey" validate:"required,max=2500"`       // Base64 encoded, sending depends on configuration variable PublicKeyWithSignedMeterValue.
+	SignedMeterData string `json:"signedMeterData" validate:"max=2500"` // Base64 encoded, contains the signed data which might contain more then just the meter value. It can contain information like timestamps, reference to a customer etc.
+	SigningMethod   string `json:"signingMethod" validate:"max=50"`     // Method used to create the digital signature.
+	EncodingMethod  string `json:"encodingMethod" validate:"max=50"`    // Method used to encode the meter values before applying the digital signature algorithm.
+	PublicKey       string `json:"publicKey" validate:"max=2500"`       // Base64 encoded, sending depends on configuration variable PublicKeyWithSignedMeterValue.
 }
 
 type SampledValue struct {
@@ -731,4 +775,7 @@ func init() {
 	_ = Validate.RegisterValidation("certificateUse", isValidCertificateUse)
 	_ = Validate.RegisterValidation("15118EVCertificate", isValidCertificate15118EVStatus)
 	_ = Validate.RegisterValidation("costKind", isValidCostKind)
+
+	Validate.RegisterStructValidation(isValidIdToken, IdToken{})
+	Validate.RegisterStructValidation(isValidGroupIdToken, GroupIdToken{})
 }

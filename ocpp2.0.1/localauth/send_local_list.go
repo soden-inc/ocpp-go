@@ -59,6 +59,7 @@ type SendLocalListRequest struct {
 	VersionNumber          int                 `json:"versionNumber" validate:"gte=0"`
 	UpdateType             UpdateType          `json:"updateType" validate:"required,updateType"`
 	LocalAuthorizationList []AuthorizationData `json:"localAuthorizationList,omitempty" validate:"omitempty,dive"`
+	CustomData             *types.CustomData   `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the SendLocalList response payload, sent by the Charging Station to the CSMS in response to a SendLocalListRequest.
@@ -66,6 +67,7 @@ type SendLocalListRequest struct {
 type SendLocalListResponse struct {
 	Status     SendLocalListStatus `json:"status" validate:"required,sendLocalListStatus"`
 	StatusInfo *types.StatusInfo   `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData *types.CustomData   `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // Enables the CSMS to send a Local Authorization List which a Charging Station can use for the

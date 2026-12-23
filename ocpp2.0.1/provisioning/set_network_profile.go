@@ -129,16 +129,16 @@ func isValidSetNetworkProfileStatus(fl validator.FieldLevel) bool {
 
 // VPN Configuration settings.
 type VPN struct {
-	Server   string  `json:"server" validate:"required,max=512"`          // VPN Server Address.
-	User     string  `json:"user" validate:"required,max=20"`             // VPN User.
+	Server   string  `json:"server" validate:"max=512"`                   // VPN Server Address.
+	User     string  `json:"user" validate:"max=20"`                      // VPN User.
 	Group    string  `json:"group,omitempty" validate:"omitempty,max=20"` // VPN group.
-	Password string  `json:"password" validate:"required,max=20"`         // VPN Password.
-	Key      string  `json:"key" validate:"required,max=255"`             // VPN shared secret.
+	Password string  `json:"password" validate:"max=20"`                  // VPN Password.
+	Key      string  `json:"key" validate:"max=255"`                      // VPN shared secret.
 	Type     VPNType `json:"type" validate:"required,vpnType"`            // Type of VPN.
 }
 
 type APN struct {
-	APN                     string            `json:"apn" validate:"required,max=512"`                         // The Access Point Name as an URL.
+	APN                     string            `json:"apn" validate:"max=512"`                                  // The Access Point Name as an URL.
 	APNUsername             string            `json:"apnUserName,omitempty" validate:"omitempty,max=20"`       // APN username.
 	APNPassword             string            `json:"apnPassword,omitempty" validate:"omitempty,max=20"`       // APN password.
 	SimPin                  *int              `json:"simPin,omitempty" validate:"omitempty,gte=0"`             // SIM card pin code.
@@ -151,7 +151,7 @@ type APN struct {
 type NetworkConnectionProfile struct {
 	OCPPVersion     OCPPVersion   `json:"ocppVersion" validate:"required,ocppVersion"`     // The OCPP version used for this communication function.
 	OCPPTransport   OCPPTransport `json:"ocppTransport" validate:"required,ocppTransport"` // Defines the transport protocol (only OCPP-J is supported by this library).
-	CSMSUrl         string        `json:"ocppCsmsUrl" validate:"required,max=512,url"`     // URL of the CSMS(s) that this Charging Station communicates with.
+	CSMSUrl         string        `json:"ocppCsmsUrl" validate:"max=512"`                  // URL of the CSMS(s) that this Charging Station communicates with.
 	MessageTimeout  int           `json:"messageTimeout" validate:"gte=-1"`                // Duration in seconds before a message send by the Charging Station via this network connection times out.
 	SecurityProfile int           `json:"securityProfile"`                                 // The security profile used when connecting to the CSMS with this NetworkConnectionProfile.
 	OCPPInterface   OCPPInterface `json:"ocppInterface" validate:"required,ocppInterface"` // Applicable Network Interface.
@@ -163,13 +163,15 @@ type NetworkConnectionProfile struct {
 type SetNetworkProfileRequest struct {
 	ConfigurationSlot int                      `json:"configurationSlot" validate:"gte=0"` // Slot in which the configuration should be stored.
 	ConnectionData    NetworkConnectionProfile `json:"connectionData" validate:"required"` // Connection details.
+	CustomData        *types.CustomData        `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // Field definition of the SetNetworkProfile response payload, sent by the Charging Station to the CSMS in response to a SetNetworkProfileRequest.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type SetNetworkProfileResponse struct {
 	Status     SetNetworkProfileStatus `json:"status" validate:"required,setNetworkProfileStatus"`
-	StatusInfo *types.StatusInfo       `json:"statusInfo" validate:"omitempty"`
+	StatusInfo *types.StatusInfo       `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData *types.CustomData       `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS may update the connection details on the Charging Station.

@@ -21,11 +21,13 @@ type NotifyChargingLimitRequest struct {
 	EvseID           *int                     `json:"evseId,omitempty" validate:"omitempty,gte=0"`
 	ChargingLimit    ChargingLimit            `json:"chargingLimit" validate:"required"`
 	ChargingSchedule []types.ChargingSchedule `json:"chargingSchedule,omitempty" validate:"omitempty,dive"`
+	CustomData       *types.CustomData        `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the NotifyChargingLimit response payload, sent by the CSMS to the Charging Station in response to a NotifyChargingLimitRequest.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type NotifyChargingLimitResponse struct {
+	CustomData *types.CustomData `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // When an external control system sends a signal to release a previously imposed charging limit to a Charging Station,

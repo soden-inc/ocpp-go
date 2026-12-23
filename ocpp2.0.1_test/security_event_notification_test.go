@@ -20,7 +20,7 @@ func (suite *OcppV2TestSuite) TestSecurityEventNotificationRequestValidation() {
 		{security.SecurityEventNotificationRequest{Type: "type1", Timestamp: types.NewDateTime(time.Now())}, true},
 		{security.SecurityEventNotificationRequest{Type: "type1"}, false},
 		{security.SecurityEventNotificationRequest{}, false},
-		{security.SecurityEventNotificationRequest{Type: "", Timestamp: types.NewDateTime(time.Now()), TechInfo: "someTechInfo"}, false},
+		{security.SecurityEventNotificationRequest{Type: "", Timestamp: types.NewDateTime(time.Now()), TechInfo: "someTechInfo"}, true}, // valid by the OCPP 2.0.1 schema
 		{security.SecurityEventNotificationRequest{Type: ">50................................................", Timestamp: types.NewDateTime(time.Now()), TechInfo: "someTechInfo"}, false},
 		{security.SecurityEventNotificationRequest{Type: "type1", Timestamp: types.NewDateTime(time.Now()), TechInfo: ">255............................................................................................................................................................................................................................................................"}, false},
 	}

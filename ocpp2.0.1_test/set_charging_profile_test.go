@@ -38,7 +38,7 @@ func (suite *OcppV2TestSuite) TestSetChargingProfileResponseValidation() {
 		{smartcharging.SetChargingProfileResponse{Status: smartcharging.ChargingProfileStatusAccepted}, true},
 		{smartcharging.SetChargingProfileResponse{}, false},
 		{smartcharging.SetChargingProfileResponse{Status: "invalidChargingProfileStatus"}, false},
-		{smartcharging.SetChargingProfileResponse{Status: smartcharging.ChargingProfileStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, false},
+		{smartcharging.SetChargingProfileResponse{Status: smartcharging.ChargingProfileStatusAccepted, StatusInfo: types.NewStatusInfo("", "")}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
 }

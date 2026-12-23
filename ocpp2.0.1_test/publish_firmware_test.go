@@ -20,9 +20,9 @@ func (suite *OcppV2TestSuite) TestPublishFirmwareRequestValidation() {
 		{firmware.PublishFirmwareRequest{Location: "http://someurl", Retries: newInt(5), Checksum: "deadbeef", RequestID: 42}, true},
 		{firmware.PublishFirmwareRequest{Location: "http://someurl", Checksum: "deadbeef", RequestID: 42}, true},
 		{firmware.PublishFirmwareRequest{Location: "http://someurl", Checksum: "deadbeef"}, true},
-		{firmware.PublishFirmwareRequest{Location: "http://someurl"}, false},
-		{firmware.PublishFirmwareRequest{Checksum: "deadbeef"}, false},
-		{firmware.PublishFirmwareRequest{}, false},
+		{firmware.PublishFirmwareRequest{Location: "http://someurl"}, true}, // valid by the OCPP 2.0.1 schema
+		{firmware.PublishFirmwareRequest{Checksum: "deadbeef"}, true},       // valid by the OCPP 2.0.1 schema
+		{firmware.PublishFirmwareRequest{}, true},                           // valid by the OCPP 2.0.1 schema
 		{firmware.PublishFirmwareRequest{Location: "http://someurl", Retries: newInt(5), Checksum: "deadbeef", RequestID: 42, RetryInterval: newInt(-1)}, false},
 		{firmware.PublishFirmwareRequest{Location: "http://someurl", Retries: newInt(5), Checksum: "deadbeef", RequestID: -1, RetryInterval: newInt(300)}, false},
 		{firmware.PublishFirmwareRequest{Location: "http://someurl", Retries: newInt(5), Checksum: ">32..............................", RequestID: 42, RetryInterval: newInt(300)}, false},
@@ -39,7 +39,7 @@ func (suite *OcppV2TestSuite) TestPublishFirmwareResponseValidation() {
 		{firmware.PublishFirmwareResponse{Status: types.GenericStatusAccepted}, true},
 		{firmware.PublishFirmwareResponse{}, false},
 		{firmware.PublishFirmwareResponse{Status: "invalidStatus"}, false},
-		{firmware.PublishFirmwareResponse{Status: types.GenericStatusAccepted, StatusInfo: &types.StatusInfo{}}, false},
+		{firmware.PublishFirmwareResponse{Status: types.GenericStatusAccepted, StatusInfo: &types.StatusInfo{}}, true}, // valid by the OCPP 2.0.1 schema
 	}
 	ExecuteGenericTestTable(t, confirmationTable)
 }

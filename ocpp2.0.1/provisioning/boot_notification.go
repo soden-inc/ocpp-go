@@ -62,8 +62,8 @@ type ModemType struct {
 // The physical system where an Electrical Vehicle (EV) can be charged.
 type ChargingStationType struct {
 	SerialNumber    string     `json:"serialNumber,omitempty" validate:"max=25"`
-	Model           string     `json:"model" validate:"required,max=20"`
-	VendorName      string     `json:"vendorName" validate:"required,max=50"`
+	Model           string     `json:"model" validate:"max=20"`
+	VendorName      string     `json:"vendorName" validate:"max=50"`
 	FirmwareVersion string     `json:"firmwareVersion,omitempty" validate:"max=50"`
 	Modem           *ModemType `json:"modem,omitempty"`
 }
@@ -72,6 +72,7 @@ type ChargingStationType struct {
 type BootNotificationRequest struct {
 	Reason          BootReason          `json:"reason" validate:"required,bootReason"`
 	ChargingStation ChargingStationType `json:"chargingStation" validate:"required,dive"`
+	CustomData      *types.CustomData   `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The field definition of the BootNotification response payload, sent by the CSMS to the Charging Station in response to a BootNotificationRequest.
@@ -81,6 +82,7 @@ type BootNotificationResponse struct {
 	Interval    int                `json:"interval" validate:"gte=0"`
 	Status      RegistrationStatus `json:"status" validate:"required,registrationStatus"`
 	StatusInfo  *types.StatusInfo  `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData  *types.CustomData  `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // After each (re)boot, a Charging Station SHALL send a request to the CSMS with information about its configuration (e.g. version, vendor, etc.).

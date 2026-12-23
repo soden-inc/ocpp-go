@@ -44,6 +44,7 @@ type GetChargingProfilesRequest struct {
 	RequestID       int                      `json:"requestId"`
 	EvseID          *int                     `json:"evseId,omitempty" validate:"omitempty,gte=0"`
 	ChargingProfile ChargingProfileCriterion `json:"chargingProfile" validate:"required"`
+	CustomData      *types.CustomData        `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // This field definition of the GetChargingProfiles response payload, sent by the Charging Station to the CSMS in response to a GetChargingProfilesRequest.
@@ -51,6 +52,7 @@ type GetChargingProfilesRequest struct {
 type GetChargingProfilesResponse struct {
 	Status     GetChargingProfileStatus `json:"status" validate:"required,getChargingProfileStatus"`
 	StatusInfo *types.StatusInfo        `json:"statusInfo,omitempty" validate:"omitempty"`
+	CustomData *types.CustomData        `json:"customData,omitempty" validate:"omitempty"`
 }
 
 // The CSMS MAY ask a Charging Station to report all, or a subset of all the install Charging Profiles from the different possible sources, by sending a GetChargingProfilesRequest.
