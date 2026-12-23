@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1432,16 +1433,28 @@ func (client *Client) cleanup(ws *WebSocket) {
 
 func (client *Client) handleReconnection() {
 	log.Info("started automatic reconnection handler")
+	client.mutex.Lock()
+	reconnectC := client.reconnectC
+	urlStr := client.url.String()
+	client.mutex.Unlock()
+	if reconnectC == nil {
+		// Stopped already
+		return
+	}
 	delay := client.timeoutConfig.ReconnectBackoff
 	for {
 		// Wait before reconnecting
 		select {
 		case <-time.After(delay):
-		case <-client.reconnectC:
+		case <-reconnectC:
 			return
 		}
 
-		err := client.Start(client.url.String())
+		err := client.connect(urlStr, reconnectC)
+		if errors.Is(err, errClientStopped) {
+			log.Info("client stopped during reconnection")
+			return
+		}
 		if err == nil {
 			// Re-connection was successful
 			log.Info("reconnected successfully to server")
@@ -1503,7 +1516,19 @@ func (client *Client) Write(data []byte) error {
 	}
 }
 
+// errClientStopped is returned by connect when Stop was called while a
+// reconnection attempt was dialing.
+var errClientStopped = errors.New("client was stopped")
+
 func (client *Client) Start(urlStr string) error {
+	return client.connect(urlStr, nil)
+}
+
+// connect dials the server and starts the pumps of the new connection. A
+// reconnection attempt passes the reconnectC of the session it belongs to;
+// if Stop closed that session while the attempt was dialing, the new
+// connection is closed again and errClientStopped is returned.
+func (client *Client) connect(urlStr string, session chan struct{}) error {
 	url, err := url.Parse(urlStr)
 	if err != nil {
 		return err
@@ -1547,11 +1572,21 @@ func (client *Client) Start(urlStr string) error {
 		forceCloseC:        make(chan error, 1),
 		tlsConnectionState: resp.TLS,
 	}
-	log.Infof("connected to server as %s", id)
 	client.mutex.Lock()
+	if session != nil && client.reconnectC != session {
+		client.mutex.Unlock()
+		_ = ws.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+			time.Now().Add(client.timeoutConfig.WriteWait))
+		_ = ws.Close()
+		return errClientStopped
+	}
+	log.Infof("connected to server as %s", id)
 	client.url = *url
 	client.webSocket = webSocket
-	client.reconnectC = make(chan struct{})
+	if client.reconnectC == nil {
+		client.reconnectC = make(chan struct{})
+	}
 	client.connected = true
 	client.mutex.Unlock()
 	//Start reader and write routine
@@ -1576,11 +1611,14 @@ func (client *Client) Stop() {
 		}
 		ws.sendMutex.Unlock()
 	}
-	client.mutex.Unlock()
-	// Notify reconnection goroutine to stop (if any)
+	// Notify reconnection goroutine to stop (if any). Closed once; a
+	// reconnection attempt that is dialing right now sees the change under
+	// the same mutex and closes its connection instead of resuming.
 	if client.reconnectC != nil {
 		close(client.reconnectC)
+		client.reconnectC = nil
 	}
+	client.mutex.Unlock()
 	if client.errC != nil {
 		close(client.errC)
 		client.errC = nil

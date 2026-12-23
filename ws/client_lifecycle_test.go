@@ -82,3 +82,73 @@ func TestClientStaleReadErrorDoesNotCloseNewConnection(t *testing.T) {
 	require.Equal(t, 2, connections(), "the reconnected connection was torn down")
 	require.True(t, cl.IsConnected())
 }
+
+// Stop while a reconnection attempt is in its handshake: the attempt must not
+// bring the client back online after Stop returned.
+func TestClientStopDuringReconnectionIsFinal(t *testing.T) {
+	inHandshake := make(chan struct{}, 4)
+	release := make(chan struct{})
+	up := websocket.Upgrader{Subprotocols: []string{defaultSubProtocol}}
+	var mu sync.Mutex
+	count := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		count++
+		n := count
+		mu.Unlock()
+		if n > 1 {
+			inHandshake <- struct{}{}
+			<-release // the reconnection handshake is slow
+		}
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		if n == 1 {
+			_ = c.Close() // the first connection is dropped by the server
+			return
+		}
+		readUntilClosed(c)
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	cl := NewClient()
+	cl.SetRequestedSubProtocol(defaultSubProtocol)
+	cfg := NewClientTimeoutConfig()
+	cfg.ReconnectBackoff = 10 * time.Millisecond
+	cl.SetTimeoutConfig(cfg)
+	reconnected := make(chan struct{}, 1)
+	cl.SetReconnectedHandler(func() { reconnected <- struct{}{} })
+	require.NoError(t, cl.Start("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/cp1"))
+	select {
+	case <-inHandshake:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not try to reconnect")
+	}
+	cl.Stop()
+	release <- struct{}{} // let the pending handshake complete
+	time.Sleep(300 * time.Millisecond)
+	require.False(t, cl.IsConnected(), "client is connected again after Stop returned")
+	select {
+	case <-reconnected:
+		t.Fatal("reconnected handler called after Stop")
+	default:
+	}
+}
+
+// Stop may be called more than once, and before Start.
+func TestClientStopTwice(t *testing.T) {
+	u, _ := testUpgradeServer(t, func(n int, c *websocket.Conn) { readUntilClosed(c) })
+	cl := NewClient()
+	cl.SetRequestedSubProtocol(defaultSubProtocol)
+	cl.Stop()
+	require.NoError(t, cl.Start(u))
+	cl.Stop()
+	cl.Stop()
+	require.False(t, cl.IsConnected())
+	// The client can be started again after Stop.
+	require.NoError(t, cl.Start(u))
+	require.True(t, cl.IsConnected())
+	cl.Stop()
+}
