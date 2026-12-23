@@ -340,6 +340,60 @@ func (q *rendezvousPeekQueue) Peek() interface{} {
 	return v
 }
 
+// stallingState delays the first pending-request lookup of the response path, which puts
+// the timeout of the same request between the lookup and the completion.
+type stallingState struct {
+	ocppj.ServerState
+	delay time.Duration
+	once  sync.Once
+}
+
+func (s *stallingState) GetClientState(clientID string) ocppj.ClientState {
+	return &stallingClientState{ClientState: s.ServerState.GetClientState(clientID), parent: s}
+}
+
+type stallingClientState struct {
+	ocppj.ClientState
+	parent *stallingState
+}
+
+func (c *stallingClientState) GetPendingRequest(requestID string) (ocpp.Request, bool) {
+	request, ok := c.ClientState.GetPendingRequest(requestID)
+	c.parent.once.Do(func() { time.Sleep(c.parent.delay) })
+	return request, ok
+}
+
+// An answer that is accepted just before its request times out must not reach the
+// application after the cancellation: one request, one outcome.
+func TestServerResponseRacingTimeoutHasOneOutcome(t *testing.T) {
+	const timeout = 150 * time.Millisecond
+	s := newLifecycleServer(timeout, nil)
+	stalling := &stallingState{ServerState: s.RequestState, delay: 4 * timeout}
+	s.RequestState = stalling
+	var mu sync.Mutex
+	var outcomes []string
+	s.SetCanceledRequestHandler(func(string, string, ocpp.Request, *ocpp.Error) {
+		mu.Lock()
+		outcomes = append(outcomes, "canceled")
+		mu.Unlock()
+	})
+	s.SetResponseHandler(func(ws.Channel, ocpp.Response, string) {
+		mu.Lock()
+		outcomes = append(outcomes, "response")
+		mu.Unlock()
+	})
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	s.ws.answer(t, "cp", s.ws.calls("cp")[0])
+	time.Sleep(timeout / 2)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"canceled"}, outcomes)
+}
+
 // gatedState holds the first AddPendingRequest until released, which puts a disconnect
 // between the pump looking up the queue and marking the request as pending.
 type gatedState struct {
