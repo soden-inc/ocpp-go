@@ -611,6 +611,20 @@ func (suite *OcppJTestSuite) TestParseMessageUnsupported() {
 	assert.Equal(t, fmt.Sprintf("Unsupported feature %v", invalidAction), protoErr.Description)
 }
 
+func (suite *OcppJTestSuite) TestHandleFailedResponseNilError() {
+	t := suite.T()
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	suite.mockClient.On("Write", mock.Anything).Return(nil)
+	assert.NotPanics(t, func() {
+		suite.centralSystem.HandleFailedResponseError("0101", "1234", nil, MockFeatureName)
+	})
+	assert.NotPanics(t, func() {
+		suite.chargePoint.HandleFailedResponseError("1234", nil, MockFeatureName)
+	})
+	suite.mockServer.AssertCalled(t, "Write", "0101", []byte(`[4,"1234","GenericError","failed to send response",{}]`))
+	suite.mockClient.AssertCalled(t, "Write", []byte(`[4,"1234","GenericError","failed to send response",{}]`))
+}
+
 func (suite *OcppJTestSuite) TestParseMessageInvalidCall() {
 	t := suite.T()
 	mockMessage := make([]interface{}, 3)
@@ -644,7 +658,7 @@ func (suite *OcppJTestSuite) TestParseMessageInvalidActionCall() {
 	require.Error(t, err)
 	protoErr := err.(*ocpp.Error)
 	require.NotNil(t, protoErr)
-	assert.Equal(t, protoErr.MessageId, "") // unique id is never set after invalid type cast return
+	assert.Equal(t, messageId, protoErr.MessageId)
 	assert.Equal(t, ocppj.FormationViolation, protoErr.Code)
 	assert.Equal(t, "Invalid element 42 at 2, expected action (string)", protoErr.Description)
 }
@@ -700,7 +714,7 @@ func (suite *OcppJTestSuite) TestParseMessageInvalidRawErrorCode() {
 	require.Error(t, err)
 	protoErr := err.(*ocpp.Error)
 	require.NotNil(t, protoErr)
-	assert.Equal(t, protoErr.MessageId, "") // unique id is never set after invalid type cast return
+	assert.Equal(t, messageId, protoErr.MessageId)
 	assert.Equal(t, ocppj.FormationViolation, protoErr.Code)
 	assert.Equal(t, "Invalid element 42 at 2, expected rawErrorCode (string)", protoErr.Description)
 }

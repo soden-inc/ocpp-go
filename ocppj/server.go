@@ -312,6 +312,9 @@ func (s *Server) HandleFailedResponseError(clientID string, requestID string, er
 	case error:
 		// Unknown error
 		responseErr = ocpp.NewError(GenericError, err.Error(), requestID)
+	default:
+		// No error given: the response could not be sent for an unknown reason
+		responseErr = ocpp.NewError(GenericError, "failed to send response", requestID)
 	}
 	// Send an OCPP error to the target, since no regular response could be sent
 	_ = s.SendError(clientID, requestID, responseErr.Code, responseErr.Description, nil)

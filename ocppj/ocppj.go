@@ -447,7 +447,7 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 		}
 		action, ok := arr[2].(string)
 		if !ok {
-			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 2, expected action (string)", arr[2]), "")
+			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 2, expected action (string)", arr[2]), uniqueId)
 		}
 
 		profile, ok := endpoint.GetProfileForFeature(action)
@@ -476,7 +476,10 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			log.Infof("No previous request %v sent. Discarding response message", uniqueId)
 			return nil, nil
 		}
-		profile, _ := endpoint.GetProfileForFeature(request.GetFeatureName())
+		profile, ok := endpoint.GetProfileForFeature(request.GetFeatureName())
+		if !ok {
+			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Unsupported feature %v of pending request", request.GetFeatureName()), uniqueId)
+		}
 		confirmation, err := profile.ParseResponse(request.GetFeatureName(), arr[2], parseRawJsonConfirmation)
 		if err != nil {
 			return nil, ocpp.NewError(endpoint.formatViolation(), err.Error(), uniqueId)
@@ -506,7 +509,7 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 		}
 		rawErrorCode, ok := arr[2].(string)
 		if !ok {
-			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 2, expected rawErrorCode (string)", arr[2]), rawErrorCode)
+			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 2, expected rawErrorCode (string)", arr[2]), uniqueId)
 		}
 		errorCode := ocpp.ErrorCode(rawErrorCode)
 		errorDescription := ""
