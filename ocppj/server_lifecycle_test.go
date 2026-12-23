@@ -3,6 +3,7 @@ package ocppj_test
 import (
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -446,6 +447,78 @@ func TestServerDisconnectRacingDispatchLeavesNoPendingRequest(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the answer from the new connection was discarded")
 	}
+}
+
+// A pump that is still busy when the dispatcher is stopped and started again finds events
+// of its own run waiting. It must not dispatch from the queues of the next run, whose own
+// pump writes the same requests.
+func TestServerDispatcherOldPumpDoesNotDispatchAfterRestart(t *testing.T) {
+	for i := 0; i < 40; i++ {
+		s := newLifecycleServer(time.Minute, nil)
+		s.Start(0, "/")
+		s.ws.connect("cp")
+		blocker := blockPump(t, s)
+		// Events for cp wait in the old run's request channel.
+		for j := 0; j < 5; j++ {
+			s.send(t, "cp")
+		}
+		s.dispatcher.Stop()
+		s.dispatcher.Start()
+		s.dispatcher.CreateClient("cp")
+		s.send(t, "cp")
+		close(blocker.release)
+		eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) >= 1 })
+		time.Sleep(20 * time.Millisecond)
+		require.Len(t, s.ws.calls("cp"), 1, "attempt %d: the request was written more than once", i)
+		s.dispatcher.Stop()
+	}
+}
+
+// Stop must clear the state itself. The pump only notices the stop later, possibly after
+// the next Start has already created queues for new clients.
+func TestServerDispatcherRestartKeepsNewQueues(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		queueMap := ocppj.NewFIFOQueueMap(0)
+		dispatcher := ocppj.NewDefaultServerDispatcher(queueMap)
+		dispatcher.SetNetworkServer(newMemWsServer())
+		dispatcher.Start()
+		dispatcher.Stop()
+		dispatcher.Start()
+		dispatcher.CreateClient("cp")
+		time.Sleep(5 * time.Millisecond)
+		_, ok := queueMap.Get("cp")
+		dispatcher.Stop()
+		require.True(t, ok, "restart %d: the queue of a client created after the restart was removed", i)
+	}
+}
+
+func countServerPumps() int {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	return strings.Count(string(buf), "(*DefaultServerDispatcher).messagePump(")
+}
+
+// Stop clears the pending requests, as documented.
+func TestServerDispatcherStopClearsPendingRequests(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.Start(0, "/")
+	s.ws.connect("cp")
+	s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	require.True(t, s.RequestState.HasPendingRequests())
+	s.dispatcher.Stop()
+	require.False(t, s.RequestState.HasPendingRequests(), "Stop left a pending request behind")
+}
+
+// A second Start must not start a second pump, which no Stop would ever end.
+func TestServerDispatcherSecondStartDoesNotLeakPump(t *testing.T) {
+	pumps := countServerPumps()
+	dispatcher := ocppj.NewDefaultServerDispatcher(ocppj.NewFIFOQueueMap(0))
+	dispatcher.SetNetworkServer(newMemWsServer())
+	dispatcher.Start()
+	dispatcher.Start()
+	dispatcher.Stop()
+	eventually(t, "every pump to stop", func() bool { return countServerPumps() <= pumps })
 }
 
 // A CALL_RESULT that fails validation still answers the request in flight. The request

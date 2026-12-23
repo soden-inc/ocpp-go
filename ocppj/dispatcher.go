@@ -408,6 +408,12 @@ type DefaultServerDispatcher struct {
 	// queue created by CreateClient gets a new number, and DeleteClient drops it.
 	generations   map[string]uint64
 	generationSeq uint64
+	// run identifies the current run, from one Start to the following Stop. A pump only
+	// dispatches from the queues of its own run, in case it gets to an event after the
+	// dispatcher has been stopped and started again.
+	run uint64
+	// lifecycleMutex serializes Start and Stop.
+	lifecycleMutex sync.Mutex
 }
 
 // Handler function to be invoked when a request gets canceled (either due to timeout or to other external factors).
@@ -457,10 +463,18 @@ func NewDefaultServerDispatcher(queueMap ServerQueueMap) *DefaultServerDispatche
 	return d
 }
 
+// Start starts the dispatcher. Calling Start on a running dispatcher has no effect.
 func (d *DefaultServerDispatcher) Start() {
+	d.lifecycleMutex.Lock()
+	defer d.lifecycleMutex.Unlock()
 	// The channels are re-created on every start, so the pump and the timeout goroutines
 	// of this run get their own copies and never look at the next run's fields.
 	d.mutex.Lock()
+	if d.running {
+		// A second pump would never be stopped: Stop only closes the latest run's channel.
+		d.mutex.Unlock()
+		return
+	}
 	requestC := make(chan dispatchEvent, 20)
 	deletedC := make(chan dispatchEvent, 20)
 	timerC := make(chan dispatchEvent, 10)
@@ -473,7 +487,11 @@ func (d *DefaultServerDispatcher) Start() {
 	d.stoppedC = stoppedC
 	d.running = true
 	d.mutex.Unlock()
-	go d.messagePump(requestC, deletedC, timerC, readyC, stoppedC)
+	d.queueMutex.Lock()
+	d.run++
+	run := d.run
+	d.queueMutex.Unlock()
+	go d.messagePump(run, requestC, deletedC, timerC, readyC, stoppedC)
 }
 
 func (d *DefaultServerDispatcher) IsRunning() bool {
@@ -482,14 +500,28 @@ func (d *DefaultServerDispatcher) IsRunning() bool {
 	return d.running
 }
 
+// Stop stops the dispatcher, empties all queues and clears all pending requests.
+//
+// The state is cleared here rather than by the pump when it notices the stop: the pump
+// may only get to it after a following Start, and would then wipe the new run's queues.
 func (d *DefaultServerDispatcher) Stop() {
+	d.lifecycleMutex.Lock()
+	defer d.lifecycleMutex.Unlock()
 	d.mutex.Lock()
-	defer d.mutex.Unlock()
 	if !d.running {
+		d.mutex.Unlock()
 		return
 	}
 	d.running = false
 	close(d.stoppedC)
+	d.mutex.Unlock()
+	d.queueMutex.Lock()
+	d.run++
+	d.queueMap.Init()
+	d.generations = map[string]uint64{}
+	d.queueMutex.Unlock()
+	// The default state shares d.mutex, so this must run without holding it.
+	d.pendingRequestState.ClearAllPendingRequests()
 }
 
 func (d *DefaultServerDispatcher) SetTimeout(timeout time.Duration) {
@@ -531,6 +563,18 @@ func (d *DefaultServerDispatcher) DeleteClient(clientID string) {
 func (d *DefaultServerDispatcher) clientQueue(clientID string) (RequestQueue, uint64, bool) {
 	d.queueMutex.Lock()
 	defer d.queueMutex.Unlock()
+	q, ok := d.queueMap.Get(clientID)
+	return q, d.generations[clientID], ok
+}
+
+// runQueue is clientQueue for the pump of the given run: once that run has ended, the
+// queues belong to the next run and the pump must leave them alone.
+func (d *DefaultServerDispatcher) runQueue(run uint64, clientID string) (RequestQueue, uint64, bool) {
+	d.queueMutex.Lock()
+	defer d.queueMutex.Unlock()
+	if d.run != run {
+		return nil, 0, false
+	}
 	q, ok := d.queueMap.Get(clientID)
 	return q, d.generations[clientID], ok
 }
@@ -615,7 +659,7 @@ func signalClient(ch chan dispatchEvent, stoppedC chan struct{}, ev dispatchEven
 // After each event the pump writes the next request of that client, if the client has
 // nothing in flight on its current queue and the queue is not empty. Nothing else
 // dispatches, so a request is never written twice.
-func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC, readyC chan dispatchEvent, stoppedC chan struct{}) {
+func (d *DefaultServerDispatcher) messagePump(run uint64, requestC, deletedC, timerC, readyC chan dispatchEvent, stoppedC chan struct{}) {
 	inFlight := map[string]inFlightRequest{}
 	var seq uint64
 	drop := func(clientID string) {
@@ -626,11 +670,8 @@ func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC, readyC
 		var ev dispatchEvent
 		select {
 		case <-stoppedC:
-			// Server was stopped
-			d.queueMutex.Lock()
-			d.queueMap.Init()
-			d.generations = map[string]uint64{}
-			d.queueMutex.Unlock()
+			// Server was stopped. Stop has already cleared the queues; any timeouts
+			// still running are released by stoppedC.
 			log.Info("stopped processing requests")
 			return
 		case ev = <-requestC:
@@ -662,7 +703,13 @@ func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC, readyC
 			}
 			log.Debugf("%v ready to transmit again", ev.clientID)
 		}
-		q, generation, ok := d.clientQueue(ev.clientID)
+		select {
+		case <-stoppedC:
+			// Stopped while handling the event; the queues may already belong to the next run.
+			continue
+		default:
+		}
+		q, generation, ok := d.runQueue(run, ev.clientID)
 		if cur, busy := inFlight[ev.clientID]; busy {
 			if ok && cur.generation == generation {
 				// Still waiting for a response on the current connection
@@ -675,7 +722,7 @@ func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC, readyC
 			continue
 		}
 		seq++
-		if req, sent := d.dispatchNextRequest(ev.clientID, q, generation, seq); sent {
+		if req, sent := d.dispatchNextRequest(run, ev.clientID, q, generation, seq); sent {
 			inFlight[ev.clientID] = req
 			if req.ctx != nil {
 				go d.waitForTimeout(ev.clientID, req, timerC, stoppedC)
@@ -687,7 +734,7 @@ func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC, readyC
 // dispatchNextRequest writes the request at the front of q to the client. It reports
 // whether the request was written; if it was not, the request has been completed with an
 // error and the pump has been told to carry on with the next one.
-func (d *DefaultServerDispatcher) dispatchNextRequest(clientID string, q RequestQueue, generation uint64, seq uint64) (req inFlightRequest, sent bool) {
+func (d *DefaultServerDispatcher) dispatchNextRequest(run uint64, clientID string, q RequestQueue, generation uint64, seq uint64) (req inFlightRequest, sent bool) {
 	// The request is marked pending under queueMutex, after checking that it is still at
 	// the front of the client's current queue. Otherwise a disconnect (or a Stop) that
 	// happens in between could leave it marked pending with no queue holding it.
@@ -696,7 +743,7 @@ func (d *DefaultServerDispatcher) dispatchNextRequest(clientID string, q Request
 	ok = ok && bundle.Call != nil
 	if ok {
 		_, current := d.queueMap.Get(clientID)
-		ok = current && d.generations[clientID] == generation
+		ok = current && d.run == run && d.generations[clientID] == generation
 		if !ok {
 			d.queueMutex.Unlock()
 			log.Debugf("not dispatching request for %s, its queue was removed", clientID)
