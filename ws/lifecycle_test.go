@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -267,4 +268,93 @@ func TestServerHandshakeTimeoutDoesNotAffectConnections(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("established connection did not survive the handshake timeout")
 	}
+}
+
+// A handshake that is still being authorised while Stop runs must not leave a
+// live, registered connection behind once Stop has returned.
+func TestServerHandshakeDuringStopDoesNotSurvive(t *testing.T) {
+	s := newTestServer()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	s.SetCheckClientHandler(func(id string, r *http.Request) bool {
+		close(entered)
+		<-release
+		return true
+	})
+	port, done := startTestServer(t, s)
+
+	dialed := make(chan *websocket.Conn, 1)
+	go func() {
+		d := websocket.Dialer{Subprotocols: []string{defaultSubProtocol}, HandshakeTimeout: 10 * time.Second}
+		c, _, err := d.Dial(fmt.Sprintf("ws://127.0.0.1:%d/ws/late", port), nil)
+		if err != nil {
+			c = nil
+		}
+		dialed <- c
+	}()
+	<-entered
+	stopped := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(stopped)
+	}()
+	// Shutdown waits for the handler; let it see the stop first.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+	<-done
+	c := <-dialed
+	s.connMutex.RLock()
+	_, registered := s.connections["late"]
+	s.connMutex.RUnlock()
+	require.False(t, registered, "connection accepted during Stop is registered after Stop returned")
+	if c != nil {
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, err := c.ReadMessage()
+		var ne net.Error
+		require.False(t, errors.As(err, &ne) && ne.Timeout(), "connection accepted during Stop is still open after Stop returned")
+	}
+}
+
+// A stopped server can be started again and accepts connections.
+func TestServerRestartAfterStop(t *testing.T) {
+	s := newTestServer()
+	connected := make(chan string, 2)
+	s.SetNewClientHandler(func(ws Channel) { connected <- ws.ID() })
+	port, done := startTestServer(t, s)
+	c := dialTestServer(t, port, "cp1")
+	require.Equal(t, "cp1", <-connected)
+	stopWithin(t, s, 5*time.Second)
+	<-done
+	_ = c.Close()
+
+	port, done = startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+	c = dialTestServer(t, port, "cp2")
+	defer c.Close()
+	select {
+	case id := <-connected:
+		require.Equal(t, "cp2", id)
+	case <-time.After(2 * time.Second):
+		t.Fatal("restarted server did not accept a connection")
+	}
+}
+
+// Addr may be polled while Start runs in another goroutine.
+func TestServerAddrDuringStart(t *testing.T) {
+	s := newTestServer()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Start(0, serverPath)
+	}()
+	require.Eventually(t, func() bool { return s.Addr() != nil }, 5*time.Second, time.Millisecond)
+	require.NotZero(t, s.Addr().Port)
+	stopWithin(t, s, 5*time.Second)
+	<-done
 }

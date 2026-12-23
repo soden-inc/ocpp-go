@@ -290,6 +290,15 @@ type Server struct {
 	connMutex           sync.RWMutex
 	addr                *net.TCPAddr
 	httpHandler         *mux.Router
+	// stopped is set by Stop, so that a handshake still in progress cannot
+	// register a connection that would outlive it. Guarded by connMutex.
+	stopped bool
+	// httpServerStarted records that Start configured and started httpServer;
+	// httpServerStopped that Stop then shut it down, so the next Start needs a
+	// fresh one (an http.Server cannot be started again after Shutdown).
+	// Guarded by connMutex.
+	httpServerStarted bool
+	httpServerStopped bool
 }
 
 // Creates a new simple websocket server (the websockets are not secured).
@@ -398,6 +407,8 @@ func (server *Server) Errors() <-chan error {
 }
 
 func (server *Server) Addr() *net.TCPAddr {
+	server.connMutex.RLock()
+	defer server.connMutex.RUnlock()
 	return server.addr
 }
 
@@ -407,23 +418,42 @@ func (server *Server) AddHttpHandler(listenPath string, handler func(w http.Resp
 
 func (server *Server) Start(port int, listenPath string) {
 
-	server.connections = make(map[string]*WebSocket)
-	if server.httpServer == nil {
-		server.httpServer = &http.Server{}
+	server.connMutex.Lock()
+	if server.httpServer == nil || server.httpServerStopped {
+		// A previous Start/Stop cycle shut the old http.Server down for good.
+		var tlsConfig *tls.Config
+		if server.httpServer != nil {
+			tlsConfig = server.httpServer.TLSConfig
+		}
+		server.httpServer = &http.Server{TLSConfig: tlsConfig}
+		server.httpServerStarted = false
+		server.httpServerStopped = false
 	}
+	// A second Start while the server runs only fails to listen below; it
+	// must not reconfigure the running http.Server or drop its connections.
+	configure := !server.httpServerStarted
+	if configure {
+		server.connections = make(map[string]*WebSocket)
+		server.stopped = false
+	}
+	server.httpServerStarted = true
+	httpServer := server.httpServer
+	server.connMutex.Unlock()
 
 	addr := fmt.Sprintf(":%v", port)
-	server.httpServer.Addr = addr
-	if server.timeoutConfig.HandshakeTimeout > 0 {
-		server.httpServer.ReadHeaderTimeout = server.timeoutConfig.HandshakeTimeout
-	} else {
-		server.httpServer.ReadHeaderTimeout = 0
-	}
+	if configure {
+		httpServer.Addr = addr
+		if server.timeoutConfig.HandshakeTimeout > 0 {
+			httpServer.ReadHeaderTimeout = server.timeoutConfig.HandshakeTimeout
+		} else {
+			httpServer.ReadHeaderTimeout = 0
+		}
 
-	server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
-		server.wsHandler(w, r)
-	})
-	server.httpServer.Handler = server.httpHandler
+		server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
+			server.wsHandler(w, r)
+		})
+		httpServer.Handler = server.httpHandler
+	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -431,16 +461,20 @@ func (server *Server) Start(port int, listenPath string) {
 		return
 	}
 
+	server.connMutex.Lock()
 	server.addr = ln.Addr().(*net.TCPAddr)
+	server.connMutex.Unlock()
 
 	defer ln.Close()
 
 	log.Infof("listening on tcp network %v", addr)
-	server.httpServer.RegisterOnShutdown(server.stopConnections)
+	if configure {
+		httpServer.RegisterOnShutdown(server.stopConnections)
+	}
 	if server.tlsCertificatePath != "" && server.tlsCertificateKey != "" {
-		err = server.httpServer.ServeTLS(ln, server.tlsCertificatePath, server.tlsCertificateKey)
+		err = httpServer.ServeTLS(ln, server.tlsCertificatePath, server.tlsCertificateKey)
 	} else {
-		err = server.httpServer.Serve(ln)
+		err = httpServer.Serve(ln)
 	}
 
 	if err != http.ErrServerClosed {
@@ -450,7 +484,14 @@ func (server *Server) Start(port int, listenPath string) {
 
 func (server *Server) Stop() {
 	log.Info("stopping websocket server")
-	err := server.httpServer.Shutdown(context.TODO())
+	server.connMutex.Lock()
+	server.stopped = true
+	if server.httpServerStarted {
+		server.httpServerStopped = true
+	}
+	httpServer := server.httpServer
+	server.connMutex.Unlock()
+	err := httpServer.Shutdown(context.TODO())
 	if err != nil {
 		server.error(fmt.Errorf("shutdown failed: %w", err))
 	}
@@ -620,6 +661,17 @@ out:
 	// fleet-wide reconnect burst into a permanent lockout (central-system
 	// production incident, 2026-07-28).
 	server.connMutex.Lock()
+	if server.stopped {
+		// Stop already closed the registered connections; this handshake
+		// completed too late and must not leave a live connection behind.
+		server.connMutex.Unlock()
+		log.Infof("server is stopping, closing new connection for %s", id)
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server is shutting down"),
+			time.Now().Add(server.timeoutConfig.WriteWait))
+		_ = conn.Close()
+		return
+	}
 	oldWs, exists := server.connections[id]
 	server.connections[ws.id] = &ws
 	server.connMutex.Unlock()
