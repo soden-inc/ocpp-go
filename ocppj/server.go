@@ -253,8 +253,8 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 		}
 		err = ocppErr
 		// Send error to other endpoint if a message ID is available.
-		// A CALLERROR is only ever a reply to a CALL: responses are never answered.
-		if ocppErr.MessageId != "" && !isResponseMessage(parsedJson) {
+		// A CALLERROR is only ever a reply to a CALL: responses and messages of unknown type are never answered.
+		if ocppErr.MessageId != "" && isCallMessage(parsedJson) {
 			err2 := s.SendError(wsChannel.ID(), ocppErr.MessageId, ocppErr.Code, ocppErr.Description, nil)
 			if err2 != nil {
 				return err2

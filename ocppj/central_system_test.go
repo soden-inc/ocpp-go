@@ -539,6 +539,29 @@ func (suite *OcppJTestSuite) TestCentralSystemErrorHandlerUnknownErrorCode() {
 	suite.mockServer.AssertNotCalled(t, "Write", mock.Anything, mock.Anything)
 }
 
+func (suite *OcppJTestSuite) TestCentralSystemUnknownMessages() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	var written []string
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		written = append(written, string(args.Get(1).([]byte)))
+	})
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	// Unknown action: answered with NotImplemented
+	err := suite.mockServer.MessageHandler(channel, []byte(`[2,"1234","SomeUnknownAction",{}]`))
+	require.Error(t, err)
+	require.Len(t, written, 1)
+	assert.Equal(t, `[4,"1234","NotImplemented","Unsupported feature SomeUnknownAction",{}]`, written[0])
+	// Unknown message type: ignored
+	err = suite.mockServer.MessageHandler(channel, []byte(`[5,"1235","SomeAction",{}]`))
+	require.Error(t, err)
+	assert.Equal(t, ocppj.MessageTypeNotSupported, err.(*ocpp.Error).Code)
+	assert.Len(t, written, 1)
+}
+
 func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
 	t := suite.T()
 	mockChargePointId := "1234"

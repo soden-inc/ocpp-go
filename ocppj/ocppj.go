@@ -234,17 +234,16 @@ func ParseJsonMessage(dataJson string) ([]interface{}, error) {
 	return ParseRawJsonMessage(rawJson)
 }
 
-// isResponseMessage reports whether the elements of a raw OCPP-J message describe a CALLRESULT or a CALLERROR.
-func isResponseMessage(arr []interface{}) bool {
+// isCallMessage reports whether the elements of a raw OCPP-J message describe a CALL.
+//
+// Only a CALL may be answered with a CALLERROR. A message with an unknown message type is ignored,
+// as required by OCPP-J 1.6 (section 4.1.3) and the OCPP 2.0.1 errata.
+func isCallMessage(arr []interface{}) bool {
 	if len(arr) == 0 {
 		return false
 	}
 	rawTypeId, ok := arr[0].(float64)
-	if !ok {
-		return false
-	}
-	typeId := MessageType(rawTypeId)
-	return typeId == CALL_RESULT || typeId == CALL_ERROR
+	return ok && MessageType(rawTypeId) == CALL
 }
 
 func ocppMessageToJson(message interface{}) ([]byte, error) {
@@ -453,7 +452,8 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 
 		profile, ok := endpoint.GetProfileForFeature(action)
 		if !ok {
-			return nil, ocpp.NewError(NotSupported, fmt.Sprintf("Unsupported feature %v", action), uniqueId)
+			// The action is not known by this endpoint
+			return nil, ocpp.NewError(NotImplemented, fmt.Sprintf("Unsupported feature %v", action), uniqueId)
 		}
 		request, err := profile.ParseRequest(action, arr[3], parseRawJsonRequest)
 		if err != nil {
