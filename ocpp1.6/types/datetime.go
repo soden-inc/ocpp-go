@@ -50,6 +50,11 @@ func parseDateTime(value string) (time.Time, error) {
 	return time.Time{}, err
 }
 
+// UnmarshalJSON parses a JSON string with a date-time in DateTimeFormat or, failing that, in one of the
+// common ISO 8601 forms: an offset with or without a colon, an offset in hours, lower case designators
+// and fractional seconds. A date-time without an offset (e.g. 2020-01-02T03:04:05) is read as UTC,
+// not as local time. As for any other value, the resulting time is set to the local time zone.
+// A JSON null leaves the DateTime unchanged.
 func (dt *DateTime) UnmarshalJSON(input []byte) error {
 	// A null value leaves the DateTime unchanged
 	if string(input) == "null" {

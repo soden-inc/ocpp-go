@@ -38,6 +38,19 @@ func TestDateTimeUnmarshalISO8601(t *testing.T) {
 	}
 }
 
+// A date-time without an offset is read as UTC, independently of the local time zone (run with e.g. TZ=Asia/Tokyo).
+func TestDateTimeWithoutOffsetIsUTC(t *testing.T) {
+	for input, expected := range map[string]time.Time{
+		`"2020-01-02T03:04:05"`:     time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC),
+		`"2020-01-02T03:04:05.250"`: time.Date(2020, 1, 2, 3, 4, 5, 250000000, time.UTC),
+		`"2020-12-31t23:59:59"`:     time.Date(2020, 12, 31, 23, 59, 59, 0, time.UTC),
+	} {
+		var dt types.DateTime
+		require.NoError(t, json.Unmarshal([]byte(input), &dt), input)
+		assert.True(t, expected.Equal(dt.Time), "%s parsed as %v", input, dt.Time)
+	}
+}
+
 func TestDateTimeUnmarshalNull(t *testing.T) {
 	type withDateTime struct {
 		Timestamp types.DateTime `json:"timestamp"`
