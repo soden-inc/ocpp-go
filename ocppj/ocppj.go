@@ -213,6 +213,21 @@ func IsErrorCodeValid(fl validator.FieldLevel) bool {
 
 // -------------------- Logic --------------------
 
+// invokeHandler calls an application handler on behalf of the message handler and
+// reports whether the handler panicked. Message handlers run on the connection's read
+// goroutine, where nothing else recovers a panic; the panic is logged instead, and the
+// handling of other messages and connections carries on.
+func invokeHandler(what string, peer string, handler func()) (panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("recovered from panic in %s for message from %s: %v", what, peer, r)
+			panicked = true
+		}
+	}()
+	handler()
+	return false
+}
+
 // Unmarshals an OCPP-J json object from a byte array.
 // Returns the array of elements contained in the message.
 func ParseRawJsonMessage(dataJson []byte) ([]interface{}, error) {

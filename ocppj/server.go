@@ -229,7 +229,15 @@ func (s *Server) SendError(clientID string, requestId string, errorCode ocpp.Err
 	return nil
 }
 
-func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
+func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) (err error) {
+	// The handler runs on the connection's read goroutine, where nothing else recovers a
+	// panic.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("recovered from panic while handling a message from %s: %v", wsChannel.ID(), r)
+			log.Error(err)
+		}
+	}()
 	parsedJson, err := ParseRawJsonMessage(data)
 	if err != nil {
 		log.Error(err)
@@ -244,7 +252,10 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 		messageID := ocppErr.MessageId
 		// Support ad-hoc callback for invalid message handling
 		if s.invalidMessageHook != nil {
-			err2 := s.invalidMessageHook(wsChannel, ocppErr, string(data), parsedJson)
+			var err2 *ocpp.Error
+			invokeHandler("invalid message hook", wsChannel.ID(), func() {
+				err2 = s.invalidMessageHook(wsChannel, ocppErr, string(data), parsedJson)
+			})
 			// If the hook returns an error, use it as output error. If not, use the original error.
 			if err2 != nil {
 				ocppErr = err2
@@ -257,7 +268,7 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 		// every request queued behind it) wait for the timeout.
 		if s.isPendingResponse(parsedJson, pending, messageID) && s.completeRequest(wsChannel.ID(), messageID) {
 			if s.errorHandler != nil {
-				s.errorHandler(wsChannel, ocppErr, nil)
+				invokeHandler("error handler", wsChannel.ID(), func() { s.errorHandler(wsChannel, ocppErr, nil) })
 			}
 		}
 		// Send error to other endpoint if a message ID is available
@@ -276,7 +287,12 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 			call := message.(*Call)
 			log.Debugf("handling incoming CALL [%s, %s] from %s", call.UniqueId, call.Action, wsChannel.ID())
 			if s.requestHandler != nil {
-				s.requestHandler(wsChannel, call.Payload, call.UniqueId, call.Action)
+				if invokeHandler("request handler", wsChannel.ID(), func() {
+					s.requestHandler(wsChannel, call.Payload, call.UniqueId, call.Action)
+				}) {
+					// Answer the request, so the client does not wait for its own timeout.
+					_ = s.SendError(wsChannel.ID(), call.UniqueId, InternalError, "internal error while handling the request", nil)
+				}
 			}
 		case CALL_RESULT:
 			callResult := message.(*CallResult)
@@ -286,7 +302,9 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 				return nil
 			}
 			if s.responseHandler != nil {
-				s.responseHandler(wsChannel, callResult.Payload, callResult.UniqueId)
+				invokeHandler("response handler", wsChannel.ID(), func() {
+					s.responseHandler(wsChannel, callResult.Payload, callResult.UniqueId)
+				})
 			}
 		case CALL_ERROR:
 			callError := message.(*CallError)
@@ -296,7 +314,9 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 				return nil
 			}
 			if s.errorHandler != nil {
-				s.errorHandler(wsChannel, ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
+				invokeHandler("error handler", wsChannel.ID(), func() {
+					s.errorHandler(wsChannel, ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
+				})
 			}
 		}
 	}

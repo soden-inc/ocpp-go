@@ -235,7 +235,15 @@ func (c *Client) SendError(requestId string, errorCode ocpp.ErrorCode, descripti
 	return nil
 }
 
-func (c *Client) ocppMessageHandler(data []byte) error {
+func (c *Client) ocppMessageHandler(data []byte) (err error) {
+	// The handler runs on the connection's read goroutine, where nothing else recovers a
+	// panic.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("recovered from panic while handling a message from the server: %v", r)
+			log.Error(err)
+		}
+	}()
 	parsedJson, err := ParseRawJsonMessage(data)
 	if err != nil {
 		log.Error(err)
@@ -248,7 +256,10 @@ func (c *Client) ocppMessageHandler(data []byte) error {
 		messageID := ocppErr.MessageId
 		// Support ad-hoc callback for invalid message handling
 		if c.invalidMessageHook != nil {
-			err2 := c.invalidMessageHook(ocppErr, string(data), parsedJson)
+			var err2 *ocpp.Error
+			invokeHandler("invalid message hook", "server", func() {
+				err2 = c.invalidMessageHook(ocppErr, string(data), parsedJson)
+			})
 			// If the hook returns an error, use it as output error. If not, use the original error.
 			if err2 != nil {
 				ocppErr = err2
@@ -271,20 +282,27 @@ func (c *Client) ocppMessageHandler(data []byte) error {
 		case CALL:
 			call := message.(*Call)
 			log.Debugf("handling incoming CALL [%s, %s]", call.UniqueId, call.Action)
-			c.requestHandler(call.Payload, call.UniqueId, call.Action)
+			if invokeHandler("request handler", "server", func() {
+				c.requestHandler(call.Payload, call.UniqueId, call.Action)
+			}) {
+				// Answer the request, so the server does not wait for its own timeout.
+				_ = c.SendError(call.UniqueId, InternalError, "internal error while handling the request", nil)
+			}
 		case CALL_RESULT:
 			callResult := message.(*CallResult)
 			log.Debugf("handling incoming CALL RESULT [%s]", callResult.UniqueId)
 			c.dispatcher.CompleteRequest(callResult.GetUniqueId()) // Remove current request from queue and send next one
 			if c.responseHandler != nil {
-				c.responseHandler(callResult.Payload, callResult.UniqueId)
+				invokeHandler("response handler", "server", func() { c.responseHandler(callResult.Payload, callResult.UniqueId) })
 			}
 		case CALL_ERROR:
 			callError := message.(*CallError)
 			log.Debugf("handling incoming CALL ERROR [%s]", callError.UniqueId)
 			c.dispatcher.CompleteRequest(callError.GetUniqueId()) // Remove current request from queue and send next one
 			if c.errorHandler != nil {
-				c.errorHandler(ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
+				invokeHandler("error handler", "server", func() {
+					c.errorHandler(ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
+				})
 			}
 		}
 	}

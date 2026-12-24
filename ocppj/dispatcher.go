@@ -213,10 +213,7 @@ func (d *DefaultClientDispatcher) messagePump() {
 				el := d.requestQueue.Peek()
 				bundle, _ := el.(RequestBundle)
 				d.CompleteRequest(bundle.Call.UniqueId)
-				if d.onRequestCancel != nil {
-					d.onRequestCancel(bundle.Call.UniqueId, bundle.Call.Payload,
-						ocpp.NewError(GenericError, "Request timed out", bundle.Call.UniqueId))
-				}
+				d.cancelRequest(bundle, ocpp.NewError(GenericError, "Request timed out", bundle.Call.UniqueId))
 			}
 			// No request is currently pending -> set timer to high number
 			d.timer.Reset(defaultTimeoutTick)
@@ -255,13 +252,25 @@ func (d *DefaultClientDispatcher) dispatchNextRequest() {
 	if err != nil {
 		//TODO: handle retransmission instead of skipping request altogether
 		d.CompleteRequest(bundle.Call.GetUniqueId())
-		if d.onRequestCancel != nil {
-			d.onRequestCancel(bundle.Call.UniqueId, bundle.Call.Payload,
-				ocpp.NewError(InternalError, err.Error(), bundle.Call.UniqueId))
-		}
+		d.cancelRequest(bundle, ocpp.NewError(InternalError, err.Error(), bundle.Call.UniqueId))
 	}
 	log.Infof("dispatched request %s to server", bundle.Call.UniqueId)
 	log.Debugf("sent JSON message to server: %s", string(jsonMessage))
+}
+
+// cancelRequest invokes the request-canceled callback, if one is set. The callback runs
+// on the dispatcher's pump: a panic in it is logged, and the pump carries on with the
+// next request.
+func (d *DefaultClientDispatcher) cancelRequest(bundle RequestBundle, err *ocpp.Error) {
+	if d.onRequestCancel == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("recovered from panic in request canceled handler for request %s: %v", bundle.Call.UniqueId, r)
+		}
+	}()
+	d.onRequestCancel(bundle.Call.UniqueId, bundle.Call.Payload, err)
 }
 
 func (d *DefaultClientDispatcher) Pause() {
@@ -689,10 +698,7 @@ func (d *DefaultServerDispatcher) messagePump(run uint64, requestC, deletedC, ti
 			drop(ev.clientID)
 			if bundle, ok := d.takeRequest(ev.clientID, cur.queue, cur.requestID); ok {
 				log.Infof("request %v for %v timed out", cur.requestID, ev.clientID)
-				if d.onRequestCancel != nil {
-					d.onRequestCancel(ev.clientID, bundle.Call.UniqueId, bundle.Call.Payload,
-						ocpp.NewError(GenericError, "Request timed out", bundle.Call.UniqueId))
-				}
+				d.cancelRequest(ev.clientID, bundle, ocpp.NewError(GenericError, "Request timed out", bundle.Call.UniqueId))
 			} else {
 				// An answer for the very same request is completing it right now.
 				log.Infof("timeout for %v, but no request left to cancel", ev.clientID)
@@ -776,9 +782,8 @@ func (d *DefaultServerDispatcher) dispatchNextRequest(run uint64, clientID strin
 			d.pendingRequestState.DeletePendingRequest(clientID, callID)
 			d.queueMutex.Unlock()
 		}
-		if taken && d.onRequestCancel != nil {
-			d.onRequestCancel(clientID, bundle.Call.UniqueId, bundle.Call.Payload,
-				ocpp.NewError(InternalError, err.Error(), bundle.Call.UniqueId))
+		if taken {
+			d.cancelRequest(clientID, bundle, ocpp.NewError(InternalError, err.Error(), bundle.Call.UniqueId))
 		}
 		// Nothing is in flight now; let the pump move on to the next request.
 		d.signalReadyForDispatch(dispatchEvent{clientID: clientID})
@@ -820,6 +825,21 @@ func (d *DefaultServerDispatcher) waitForTimeout(clientID string, req inFlightRe
 	case <-stoppedC:
 		// Server was stopped, every pending timeout gets canceled
 	}
+}
+
+// cancelRequest invokes the request-canceled callback, if one is set. The callback runs
+// on the pump, which serves every client of the server: a panic in it is logged, and
+// the pump carries on with the next request.
+func (d *DefaultServerDispatcher) cancelRequest(clientID string, bundle RequestBundle, err *ocpp.Error) {
+	if d.onRequestCancel == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("recovered from panic in request canceled handler for %s, request %s: %v", clientID, bundle.Call.UniqueId, r)
+		}
+	}()
+	d.onRequestCancel(clientID, bundle.Call.UniqueId, bundle.Call.Payload, err)
 }
 
 // takeRequest removes the request requestID from the front of q, if it is still there,

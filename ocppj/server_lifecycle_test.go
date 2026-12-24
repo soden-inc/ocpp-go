@@ -583,3 +583,95 @@ func TestServerWithCustomDispatcherHasSynchronizedState(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// runInChildProcess runs the calling test in a child process when it is not already
+// the child, and fails if the child fails. For checks that, when they fail, would end the
+// test binary instead of failing a test.
+func runInChildProcess(t *testing.T) (isChild bool) {
+	t.Helper()
+	if os.Getenv("OCPPJ_TEST_CHILD") == t.Name() {
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "OCPPJ_TEST_CHILD="+t.Name())
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "child process failed:\n%s", out)
+	return false
+}
+
+// A panic in the request-canceled handler runs on the pump, which serves every client of
+// the server. It must not stop the pump.
+func TestServerDispatcherSurvivesPanicInCancelHandler(t *testing.T) {
+	if !runInChildProcess(t) {
+		return
+	}
+	s := newLifecycleServer(50*time.Millisecond, nil)
+	canceled := make(chan string, 4)
+	s.SetCanceledRequestHandler(func(clientID string, _ string, _ ocpp.Request, _ *ocpp.Error) {
+		canceled <- clientID
+		if clientID == "cp1" {
+			panic("handler bug")
+		}
+	})
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp1")
+	s.send(t, "cp1")
+	require.Equal(t, "cp1", <-canceled)
+	// The pump is still serving other clients.
+	s.ws.connect("cp2")
+	s.send(t, "cp2")
+	select {
+	case id := <-canceled:
+		require.Equal(t, "cp2", id)
+	case <-time.After(time.Second):
+		t.Fatal("the dispatcher stopped after a panic in the cancel handler")
+	}
+}
+
+// A panic in a request handler must not propagate to the connection's read goroutine,
+// where nothing recovers it. The client gets an InternalError for its request.
+func TestServerSurvivesPanicInRequestHandler(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.SetRequestHandler(func(ws.Channel, ocpp.Request, string, string) { panic("handler bug") })
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	require.NotPanics(t, func() {
+		_ = s.ws.deliver("cp", `[2,"1234","Mock",{"mockValue":"somevalue"}]`)
+	})
+	require.Equal(t, 1, s.ws.writesStartingWith("cp", `[4,"1234","InternalError"`))
+}
+
+// The same holds for the response handler.
+func TestServerSurvivesPanicInResponseHandler(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.SetResponseHandler(func(ws.Channel, ocpp.Response, string) { panic("handler bug") })
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	require.NotPanics(t, func() { s.ws.answer(t, "cp", s.ws.calls("cp")[0]) })
+	// The next request still goes out.
+	s.send(t, "cp")
+	eventually(t, "next request written", func() bool { return len(s.ws.calls("cp")) == 2 })
+}
+
+// panickingState stands in for any failure while a received message is handled.
+type panickingState struct{ ocppj.ServerState }
+
+func (panickingState) GetClientState(string) ocppj.ClientState { panic("state bug") }
+
+// A panic anywhere while a received message is handled must not reach the connection's
+// read goroutine.
+func TestServerRecoversFromPanicWhileHandlingMessage(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.RequestState = panickingState{s.RequestState}
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	var err error
+	require.NotPanics(t, func() { err = s.ws.deliver("cp", `[2,"1234","Mock",{"mockValue":"somevalue"}]`) })
+	require.Error(t, err)
+}
