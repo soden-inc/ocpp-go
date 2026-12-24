@@ -675,3 +675,44 @@ func TestServerRecoversFromPanicWhileHandlingMessage(t *testing.T) {
 	require.NotPanics(t, func() { err = s.ws.deliver("cp", `[2,"1234","Mock",{"mockValue":"somevalue"}]`) })
 	require.Error(t, err)
 }
+
+// distinctChannel is a channel whose identity is its pointer, like a real connection.
+type distinctChannel struct{ MockWebSocket }
+
+// The cleanup of a closed connection can run after the charge point has already
+// connected again under the same ID. It must leave the new connection alone.
+func TestServerIgnoresDisconnectOfReplacedConnection(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	var disconnects int
+	s.SetDisconnectedClientHandler(func(ws.Channel) { disconnects++ })
+	canceled := make(chan string, 4)
+	s.SetCanceledRequestHandler(func(_ string, requestID string, _ ocpp.Request, _ *ocpp.Error) { canceled <- requestID })
+	responses := make(chan string, 4)
+	s.SetResponseHandler(func(_ ws.Channel, _ ocpp.Response, requestID string) { responses <- requestID })
+	s.Start(0, "/")
+	defer s.Stop()
+	oldConn := &distinctChannel{NewMockWebSocket("cp")}
+	newConn := &distinctChannel{NewMockWebSocket("cp")}
+	s.ws.mu.Lock()
+	s.ws.connected["cp"] = true
+	s.ws.mu.Unlock()
+	s.ws.newHandler(oldConn)
+	// The new connection comes up before the old one's cleanup has run.
+	s.ws.newHandler(newConn)
+	requestID := s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	s.ws.discHandler(oldConn)
+	require.Zero(t, disconnects, "the disconnect of the replaced connection was passed on")
+	s.ws.answer(t, "cp", s.ws.calls("cp")[0])
+	select {
+	case id := <-responses:
+		require.Equal(t, requestID, id)
+	case id := <-canceled:
+		t.Fatalf("request %s of the new connection was canceled by the old connection's cleanup", id)
+	case <-time.After(time.Second):
+		t.Fatal("the answer on the new connection was discarded")
+	}
+	// The new connection's own disconnect is passed on as usual.
+	s.ws.discHandler(newConn)
+	require.Equal(t, 1, disconnects)
+}
