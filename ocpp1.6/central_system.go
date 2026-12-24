@@ -2,6 +2,7 @@ package ocpp16
 
 import (
 	"fmt"
+	stdlog "log"
 	"reflect"
 
 	"github.com/lorenzodonini/ocpp-go/internal/callbackqueue"
@@ -43,6 +44,38 @@ func (cs *centralSystem) error(err error) {
 	if cs.errC != nil {
 		cs.errC <- err
 	}
+}
+
+// reportPanic reports a recovered panic on the error channel without blocking, and on
+// the standard logger when nobody is reading the error channel.
+func (cs *centralSystem) reportPanic(err error) {
+	if cs.errC != nil {
+		select {
+		case cs.errC <- err:
+			return
+		default:
+		}
+	}
+	stdlog.Print(err)
+}
+
+// recoverHandlerPanic must be deferred by goroutines that run application handlers or
+// callbacks, where nothing else recovers a panic. The panic is reported, and the other
+// charge points are served as before. If respond is set, the charge
+// point's request is answered with an InternalError, so it does not wait for its timeout.
+func (cs *centralSystem) recoverHandlerPanic(what string, chargePointID string, requestID string, respond bool) {
+	if r := recover(); r != nil {
+		cs.reportPanic(fmt.Errorf("recovered from panic in %s for charge point %s, request %s: %v", what, chargePointID, requestID, r))
+		if respond {
+			_ = cs.server.SendError(chargePointID, requestID, ocppj.InternalError, "internal error while handling the request", nil)
+		}
+	}
+}
+
+// invokeCallback runs the callback of a request sent to a charge point.
+func (cs *centralSystem) invokeCallback(chargePointID string, callback func(confirmation ocpp.Response, err error), confirmation ocpp.Response, err error) {
+	defer cs.recoverHandlerPanic("request callback", chargePointID, "", false)
+	callback(confirmation, err)
 }
 
 func (cs *centralSystem) Errors() <-chan error {
@@ -375,7 +408,7 @@ func (cs *centralSystem) SetChargePointDisconnectedHandler(handler ChargePointCo
 	cs.server.SetDisconnectedClientHandler(func(chargePoint ws.Channel) {
 		for cb, ok := cs.callbackQueue.Dequeue(chargePoint.ID()); ok; cb, ok = cs.callbackQueue.Dequeue(chargePoint.ID()) {
 			err := ocpp.NewError(ocppj.GenericError, "client disconnected, no response received from client", "")
-			cb(nil, err)
+			cs.invokeCallback(chargePoint.ID(), cb, nil, err)
 		}
 		handler(chargePoint)
 	})
@@ -503,6 +536,7 @@ func (cs *centralSystem) handleIncomingRequest(chargePoint ChargePointConnection
 	var err error
 	// Execute in separate goroutine, so the caller goroutine is available
 	go func() {
+		defer cs.recoverHandlerPanic(action+" handler", chargePoint.ID(), requestId, true)
 		switch action {
 		case core.BootNotificationFeatureName:
 			confirmation, err = cs.coreHandler.OnBootNotification(chargePoint.ID(), request.(*core.BootNotificationRequest))
@@ -535,7 +569,7 @@ func (cs *centralSystem) handleIncomingRequest(chargePoint ChargePointConnection
 func (cs *centralSystem) handleIncomingConfirmation(chargePoint ChargePointConnection, confirmation ocpp.Response, requestId string) {
 	if callback, ok := cs.callbackQueue.Dequeue(chargePoint.ID()); ok {
 		// Execute in separate goroutine, so the caller goroutine is available
-		go callback(confirmation, nil)
+		go cs.invokeCallback(chargePoint.ID(), callback, confirmation, nil)
 	} else {
 		err := fmt.Errorf("no handler available for call of type %v from client %s for request %s", confirmation.GetFeatureName(), chargePoint.ID(), requestId)
 		cs.error(err)
@@ -545,7 +579,7 @@ func (cs *centralSystem) handleIncomingConfirmation(chargePoint ChargePointConne
 func (cs *centralSystem) handleIncomingError(chargePoint ChargePointConnection, err *ocpp.Error, details interface{}) {
 	if callback, ok := cs.callbackQueue.Dequeue(chargePoint.ID()); ok {
 		// Execute in separate goroutine, so the caller goroutine is available
-		go callback(nil, err)
+		go cs.invokeCallback(chargePoint.ID(), callback, nil, err)
 	} else {
 		err := fmt.Errorf("no handler available for call error %w from client %s", err, chargePoint.ID())
 		cs.error(err)
@@ -555,7 +589,7 @@ func (cs *centralSystem) handleIncomingError(chargePoint ChargePointConnection, 
 func (cs *centralSystem) handleCanceledRequest(chargePointID string, request ocpp.Request, err *ocpp.Error) {
 	if callback, ok := cs.callbackQueue.Dequeue(chargePointID); ok {
 		// Execute in separate goroutine, so the caller goroutine is available
-		go callback(nil, err)
+		go cs.invokeCallback(chargePointID, callback, nil, err)
 	} else {
 		err := fmt.Errorf("no handler available for canceled request %s for client %s: %w",
 			request.GetFeatureName(), chargePointID, err)

@@ -2,6 +2,8 @@ package ocppj
 
 import (
 	"fmt"
+	"reflect"
+	"sync"
 
 	"gopkg.in/go-playground/validator.v9"
 
@@ -23,6 +25,9 @@ type Server struct {
 	invalidMessageHook        InvalidMessageHook
 	dispatcher                ServerDispatcher
 	RequestState              ServerState
+	// connections holds the current connection of every connected client ID.
+	connections     map[string]ws.Channel
+	connectionMutex sync.Mutex
 }
 
 type ClientHandler func(client ws.Channel)
@@ -229,7 +234,15 @@ func (s *Server) SendError(clientID string, requestId string, errorCode ocpp.Err
 	return nil
 }
 
-func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
+func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) (err error) {
+	// The handler runs on the connection's read goroutine, where nothing else recovers a
+	// panic.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("recovered from panic while handling a message from %s: %v", wsChannel.ID(), r)
+			log.Error(err)
+		}
+	}()
 	parsedJson, err := ParseRawJsonMessage(data)
 	if err != nil {
 		log.Error(err)
@@ -244,7 +257,10 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 		messageID := ocppErr.MessageId
 		// Support ad-hoc callback for invalid message handling
 		if s.invalidMessageHook != nil {
-			err2 := s.invalidMessageHook(wsChannel, ocppErr, string(data), parsedJson)
+			var err2 *ocpp.Error
+			invokeHandler("invalid message hook", wsChannel.ID(), func() {
+				err2 = s.invalidMessageHook(wsChannel, ocppErr, string(data), parsedJson)
+			})
 			// If the hook returns an error, use it as output error. If not, use the original error.
 			if err2 != nil {
 				ocppErr = err2
@@ -257,7 +273,7 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 		// every request queued behind it) wait for the timeout.
 		if s.isPendingResponse(parsedJson, pending, messageID) && s.completeRequest(wsChannel.ID(), messageID) {
 			if s.errorHandler != nil {
-				s.errorHandler(wsChannel, ocppErr, nil)
+				invokeHandler("error handler", wsChannel.ID(), func() { s.errorHandler(wsChannel, ocppErr, nil) })
 			}
 		}
 		// Send error to other endpoint if a message ID is available
@@ -276,7 +292,12 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 			call := message.(*Call)
 			log.Debugf("handling incoming CALL [%s, %s] from %s", call.UniqueId, call.Action, wsChannel.ID())
 			if s.requestHandler != nil {
-				s.requestHandler(wsChannel, call.Payload, call.UniqueId, call.Action)
+				if invokeHandler("request handler", wsChannel.ID(), func() {
+					s.requestHandler(wsChannel, call.Payload, call.UniqueId, call.Action)
+				}) {
+					// Answer the request, so the client does not wait for its own timeout.
+					_ = s.SendError(wsChannel.ID(), call.UniqueId, InternalError, "internal error while handling the request", nil)
+				}
 			}
 		case CALL_RESULT:
 			callResult := message.(*CallResult)
@@ -286,7 +307,9 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 				return nil
 			}
 			if s.responseHandler != nil {
-				s.responseHandler(wsChannel, callResult.Payload, callResult.UniqueId)
+				invokeHandler("response handler", wsChannel.ID(), func() {
+					s.responseHandler(wsChannel, callResult.Payload, callResult.UniqueId)
+				})
 			}
 		case CALL_ERROR:
 			callError := message.(*CallError)
@@ -296,7 +319,9 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 				return nil
 			}
 			if s.errorHandler != nil {
-				s.errorHandler(wsChannel, ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
+				invokeHandler("error handler", wsChannel.ID(), func() {
+					s.errorHandler(wsChannel, ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
+				})
 			}
 		}
 	}
@@ -362,7 +387,42 @@ func (s *Server) HandleFailedResponseError(clientID string, requestID string, er
 	_ = s.SendError(clientID, requestID, responseErr.Code, responseErr.Description, nil)
 }
 
+// sameChannel reports whether two channels are the same connection.
+// Channels that cannot be compared are assumed to be the same.
+func sameChannel(a, b ws.Channel) bool {
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb {
+		return false
+	}
+	if ta == nil || !ta.Comparable() {
+		return true
+	}
+	return a == b
+}
+
+func (s *Server) trackConnection(channel ws.Channel) {
+	s.connectionMutex.Lock()
+	defer s.connectionMutex.Unlock()
+	if s.connections == nil {
+		s.connections = map[string]ws.Channel{}
+	}
+	s.connections[channel.ID()] = channel
+}
+
+// untrackConnection forgets the connection of a client, unless the client has connected
+// again in the meantime, and reports whether channel was the client's current connection.
+func (s *Server) untrackConnection(channel ws.Channel) bool {
+	s.connectionMutex.Lock()
+	defer s.connectionMutex.Unlock()
+	if current, ok := s.connections[channel.ID()]; ok && !sameChannel(current, channel) {
+		return false
+	}
+	delete(s.connections, channel.ID())
+	return true
+}
+
 func (s *Server) onClientConnected(ws ws.Channel) {
+	s.trackConnection(ws)
 	// Create state for connected client
 	s.dispatcher.CreateClient(ws.ID())
 	// Invoke callback
@@ -372,6 +432,15 @@ func (s *Server) onClientConnected(ws ws.Channel) {
 }
 
 func (s *Server) onClientDisconnected(ws ws.Channel) {
+	// The cleanup of a closed connection can run after the same client has already
+	// connected again. Everything below is keyed by client ID and would discard the new
+	// connection's queue, its request in flight and the application's state for it, so
+	// such a disconnect is not passed on, as with a connection that the websocket server
+	// replaces.
+	if !s.untrackConnection(ws) {
+		log.Infof("ignoring disconnect of a replaced connection of %s", ws.ID())
+		return
+	}
 	// Clear state for disconnected client
 	s.dispatcher.DeleteClient(ws.ID())
 	s.RequestState.ClearClientPendingRequest(ws.ID())

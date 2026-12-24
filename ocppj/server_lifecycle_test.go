@@ -583,3 +583,206 @@ func TestServerWithCustomDispatcherHasSynchronizedState(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// runInChildProcess runs the calling test in a child process when it is not already
+// the child, and fails if the child fails. For checks that, when they fail, would end the
+// test binary instead of failing a test.
+func runInChildProcess(t *testing.T) (isChild bool) {
+	t.Helper()
+	if os.Getenv("OCPPJ_TEST_CHILD") == t.Name() {
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "OCPPJ_TEST_CHILD="+t.Name())
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "child process failed:\n%s", out)
+	return false
+}
+
+// A panic in the request-canceled handler runs on the pump, which serves every client of
+// the server. It must not stop the pump.
+func TestServerDispatcherSurvivesPanicInCancelHandler(t *testing.T) {
+	if !runInChildProcess(t) {
+		return
+	}
+	s := newLifecycleServer(50*time.Millisecond, nil)
+	canceled := make(chan string, 4)
+	s.SetCanceledRequestHandler(func(clientID string, _ string, _ ocpp.Request, _ *ocpp.Error) {
+		canceled <- clientID
+		if clientID == "cp1" {
+			panic("handler bug")
+		}
+	})
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp1")
+	s.send(t, "cp1")
+	require.Equal(t, "cp1", <-canceled)
+	// The pump is still serving other clients.
+	s.ws.connect("cp2")
+	s.send(t, "cp2")
+	select {
+	case id := <-canceled:
+		require.Equal(t, "cp2", id)
+	case <-time.After(time.Second):
+		t.Fatal("the dispatcher stopped after a panic in the cancel handler")
+	}
+}
+
+// A panic in a request handler must not propagate to the connection's read goroutine,
+// where nothing recovers it. The client gets an InternalError for its request.
+func TestServerSurvivesPanicInRequestHandler(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.SetRequestHandler(func(ws.Channel, ocpp.Request, string, string) { panic("handler bug") })
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	require.NotPanics(t, func() {
+		_ = s.ws.deliver("cp", `[2,"1234","Mock",{"mockValue":"somevalue"}]`)
+	})
+	require.Equal(t, 1, s.ws.writesStartingWith("cp", `[4,"1234","InternalError"`))
+}
+
+// The same holds for the response handler.
+func TestServerSurvivesPanicInResponseHandler(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.SetResponseHandler(func(ws.Channel, ocpp.Response, string) { panic("handler bug") })
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	require.NotPanics(t, func() { s.ws.answer(t, "cp", s.ws.calls("cp")[0]) })
+	// The next request still goes out.
+	s.send(t, "cp")
+	eventually(t, "next request written", func() bool { return len(s.ws.calls("cp")) == 2 })
+}
+
+// Requests that are discarded because their client disconnected get the request-canceled
+// callback, as DeleteClient documents: each one exactly once, in order, the request in
+// flight included.
+func TestServerDisconnectCancelsDiscardedRequests(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	var mu sync.Mutex
+	var canceled []string
+	s.SetCanceledRequestHandler(func(_ string, requestID string, _ ocpp.Request, err *ocpp.Error) {
+		require.Equal(t, ocppj.GenericError, err.Code)
+		mu.Lock()
+		canceled = append(canceled, requestID)
+		mu.Unlock()
+	})
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	ids := []string{s.send(t, "cp"), s.send(t, "cp"), s.send(t, "cp")}
+	eventually(t, "first request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	s.ws.disconnect("cp")
+	mu.Lock()
+	require.Equal(t, ids, canceled)
+	mu.Unlock()
+	// The charge point comes back; nothing of the old connection is sent or canceled again.
+	s.ws.connect("cp")
+	next := s.send(t, "cp")
+	eventually(t, "request of the new connection written", func() bool { return len(s.ws.calls("cp")) == 2 })
+	require.Equal(t, next, uniqueIdOf(t, s.ws.calls("cp")[1]))
+	mu.Lock()
+	require.Len(t, canceled, 3)
+	mu.Unlock()
+}
+
+// A response, a timeout and a disconnect racing each other end each request exactly once.
+func TestServerRequestsEndOnceWhenResponseTimeoutAndDisconnectRace(t *testing.T) {
+	const timeout = 20 * time.Millisecond
+	for i := 0; i < 30; i++ {
+		s := newLifecycleServer(timeout, nil)
+		var mu sync.Mutex
+		outcomes := map[string]int{}
+		record := func(requestID string) {
+			mu.Lock()
+			outcomes[requestID]++
+			mu.Unlock()
+		}
+		s.SetCanceledRequestHandler(func(_ string, requestID string, _ ocpp.Request, _ *ocpp.Error) { record(requestID) })
+		s.SetResponseHandler(func(_ ws.Channel, _ ocpp.Response, requestID string) { record(requestID) })
+		s.Start(0, "/")
+		s.ws.connect("cp")
+		ids := []string{s.send(t, "cp"), s.send(t, "cp"), s.send(t, "cp")}
+		eventually(t, "first request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+		first := s.ws.calls("cp")[0]
+		time.Sleep(timeout - time.Duration(i%5)*time.Millisecond)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = s.ws.deliver("cp", fmt.Sprintf(`[3,"%s",{"mockValue":"abcdefgh"}]`, uniqueIdOf(t, first)))
+		}()
+		go func() { defer wg.Done(); s.ws.disconnect("cp") }()
+		wg.Wait()
+		time.Sleep(2 * timeout)
+		s.Stop()
+		mu.Lock()
+		for _, id := range ids {
+			require.Equal(t, 1, outcomes[id], "attempt %d: request %s ended %d times", i, id, outcomes[id])
+		}
+		mu.Unlock()
+	}
+}
+
+// panickingState stands in for any failure while a received message is handled.
+type panickingState struct{ ocppj.ServerState }
+
+func (panickingState) GetClientState(string) ocppj.ClientState { panic("state bug") }
+
+// A panic anywhere while a received message is handled must not reach the connection's
+// read goroutine.
+func TestServerRecoversFromPanicWhileHandlingMessage(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	s.RequestState = panickingState{s.RequestState}
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	var err error
+	require.NotPanics(t, func() { err = s.ws.deliver("cp", `[2,"1234","Mock",{"mockValue":"somevalue"}]`) })
+	require.Error(t, err)
+}
+
+// distinctChannel is a channel whose identity is its pointer, like a real connection.
+type distinctChannel struct{ MockWebSocket }
+
+// The cleanup of a closed connection can run after the charge point has already
+// connected again under the same ID. It must leave the new connection alone.
+func TestServerIgnoresDisconnectOfReplacedConnection(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	var disconnects int
+	s.SetDisconnectedClientHandler(func(ws.Channel) { disconnects++ })
+	canceled := make(chan string, 4)
+	s.SetCanceledRequestHandler(func(_ string, requestID string, _ ocpp.Request, _ *ocpp.Error) { canceled <- requestID })
+	responses := make(chan string, 4)
+	s.SetResponseHandler(func(_ ws.Channel, _ ocpp.Response, requestID string) { responses <- requestID })
+	s.Start(0, "/")
+	defer s.Stop()
+	oldConn := &distinctChannel{NewMockWebSocket("cp")}
+	newConn := &distinctChannel{NewMockWebSocket("cp")}
+	s.ws.mu.Lock()
+	s.ws.connected["cp"] = true
+	s.ws.mu.Unlock()
+	s.ws.newHandler(oldConn)
+	// The new connection comes up before the old one's cleanup has run.
+	s.ws.newHandler(newConn)
+	requestID := s.send(t, "cp")
+	eventually(t, "request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	s.ws.discHandler(oldConn)
+	require.Zero(t, disconnects, "the disconnect of the replaced connection was passed on")
+	s.ws.answer(t, "cp", s.ws.calls("cp")[0])
+	select {
+	case id := <-responses:
+		require.Equal(t, requestID, id)
+	case id := <-canceled:
+		t.Fatalf("request %s of the new connection was canceled by the old connection's cleanup", id)
+	case <-time.After(time.Second):
+		t.Fatal("the answer on the new connection was discarded")
+	}
+	// The new connection's own disconnect is passed on as usual.
+	s.ws.discHandler(newConn)
+	require.Equal(t, 1, disconnects)
+}
