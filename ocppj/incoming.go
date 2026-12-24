@@ -98,10 +98,11 @@ var strictIncoming int32
 // By default, a required string field of an OCPP 1.6 message must be present (and not null) in an
 // incoming CALL or CALLRESULT, although it may be empty. With strict incoming validation enabled:
 //
-//   - every payload field whose JSON tag has no omitempty option is required to be present (and not null)
-//     in an incoming CALL or CALLRESULT. Without this check, a missing integer, number or boolean field
-//     reads as zero or false;
-//   - the message type number must be an integer.
+//   - every field of an OCPP 1.6 payload whose JSON tag has no omitempty option is required to be present
+//     (and not null) in an incoming CALL or CALLRESULT. Without this check, a missing integer, number or
+//     boolean field reads as zero or false. The check has been verified against the OCPP 1.6 JSON schemas;
+//     payloads of other versions, such as OCPP 2.0.1, and of custom profiles are not checked;
+//   - the message type number must be an integer (for every OCPP version).
 //
 // A message failing a check is rejected like any other invalid message (with an occurrence constraint
 // violation or a format violation). The checks only run while message validation is enabled.
@@ -206,13 +207,14 @@ func missingStructField(obj map[string]interface{}, typ reflect.Type, path strin
 	return ""
 }
 
+// isRequired reports whether the field f of the struct type parent, whose JSON tag has no omitempty option,
+// must be present. Only fields of OCPP 1.6 message types are required: other message types, such as the
+// OCPP 2.0.1 ones, do not mark their optional fields consistently with omitempty.
 func isRequired(f reflect.StructField, parent reflect.Type, check presenceCheck) bool {
-	switch check {
-	case requiredFields:
-		return true
-	default:
-		return f.Type.Kind() == reflect.String && strings.HasPrefix(parent.PkgPath(), ocpp16Package)
+	if !strings.HasPrefix(parent.PkgPath(), ocpp16Package) {
+		return false
 	}
+	return check == requiredFields || f.Type.Kind() == reflect.String
 }
 
 // lookupJSONKey looks up a key the way encoding/json matches object keys to fields:

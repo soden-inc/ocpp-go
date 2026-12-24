@@ -435,8 +435,10 @@ func parseRawJsonConfirmation(raw interface{}, confirmationType reflect.Type) (o
 
 // missingRequiredField returns the first required field of the payload type that is absent from the raw payload.
 //
-// On OCPP 1.6 endpoints, string fields that the OCPP 1.6 schemas require are always checked: they may be empty,
-// but not missing. With strict incoming validation, every field whose JSON tag has no omitempty option is checked.
+// Only fields of OCPP 1.6 message types are checked, since for these types a JSON tag without the omitempty
+// option marks exactly the fields that the OCPP 1.6 schemas require. String fields are always checked:
+// they may be empty, but not missing. With strict incoming validation, every such field is checked.
+// The required fields of OCPP 2.0.1 and custom message types are only checked by their validation tags.
 func (endpoint *Endpoint) missingRequiredField(rawPayload interface{}, payload interface{}, path string) string {
 	if !isValidationEnabled() || payload == nil {
 		return ""
@@ -444,8 +446,6 @@ func (endpoint *Endpoint) missingRequiredField(rawPayload interface{}, payload i
 	check := requiredStrings
 	if strictIncomingValidation() {
 		check = requiredFields
-	} else if endpoint.dialect != ocpp.V16 {
-		return ""
 	}
 	if rawPayload == nil {
 		// A null payload is decoded as an empty object
