@@ -231,6 +231,48 @@ type CheckClientHandler func(id string, r *http.Request) bool
 //
 // To receive incoming messages, you will need to set your own handler using SetMessageHandler.
 // To write data on the open socket, simply call the Write function.
+//
+// # Callback ordering
+//
+// The server calls the new-client, message and disconnected handlers with
+// these guarantees:
+//
+//  1. The new-client handler of a connection returns before any message of
+//     that connection is passed to the message handler.
+//  2. Messages of one connection are handled one at a time, in the order they
+//     were received.
+//  3. The disconnected handler of a connection runs once, after its
+//     new-client handler and any running message handler of it returned. No
+//     message of the connection is handled afterwards.
+//  4. When a new connection arrives for an id that is still connected (or
+//     whose disconnected handler is still running), the disconnected handler
+//     of the old connection returns before the new-client handler of the new
+//     one is called. This holds within one run of the server, not across
+//     Stop and Start.
+//  5. A connection that is replaced by a newer one with the same id while it
+//     still waits for its predecessor is closed without being announced:
+//     neither its new-client handler nor its disconnected handler runs. The
+//     same holds for a connection still waiting when the server stops. So at
+//     most one connection per id waits.
+//
+// These guarantees have a cost that handlers must account for:
+//
+//   - The read pump of a connection starts only once its new-client handler
+//     returned. The new-client handler must therefore not wait for messages
+//     of its own connection (for example, for the reply to a request it sent):
+//     they are not read until it returns.
+//   - A new connection with the same id is not read from, and is not answered
+//     to pings, until the disconnected handler of its predecessor returned. A
+//     slow disconnected handler delays the next connection of that id; one
+//     that never returns (or a message handler that never returns) keeps the
+//     id from being served at all.
+//
+// Keep all three handlers short and bounded (for example, with a deadline on
+// database calls), and move slow work to a queue of the application.
+//
+// A panic in the message handler or the disconnected handler is recovered and
+// reported on Errors(); after a panic in the message handler, the connection
+// whose message was handled is closed.
 type WsServer interface {
 	// Starts and runs the websocket server on a specific port and URL.
 	// After start, incoming connections and messages are handled automatically, so no explicit read operation is required.
@@ -256,12 +298,22 @@ type WsServer interface {
 	// Sets a callback function for all incoming messages.
 	// The callbacks accept a Channel and the received data.
 	// It is up to the callback receiver, to check the identifier of the channel, to determine the source of the message.
+	//
+	// See "Callback ordering" in the WsServer documentation.
 	SetMessageHandler(handler func(ws Channel, data []byte) error)
 	// Sets a callback function for all new incoming client connections.
 	// It is recommended to store a reference to the Channel in the received entity, so that the Channel may be recognized later on.
+	//
+	// Messages of the connection are read only after the handler returned, so
+	// it must not wait for them. See "Callback ordering" in the WsServer
+	// documentation.
 	SetNewClientHandler(handler func(ws Channel))
 	// Sets a callback function for all client disconnection events.
 	// Once a client is disconnected, it is not possible to read/write on the respective Channel any longer.
+	//
+	// The next connection with the same id is announced only after the
+	// handler returned, so keep it short. See "Callback ordering" in the
+	// WsServer documentation.
 	SetDisconnectedClientHandler(handler func(ws Channel))
 	// Set custom timeout configuration parameters. If not passed, a default ServerTimeoutConfig struct will be used.
 	//

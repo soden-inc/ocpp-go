@@ -239,8 +239,15 @@ type CentralSystem interface {
 	// Registers a handler for new incoming Charging station connections.
 	SetNewChargingStationValidationHandler(handler ws.CheckClientHandler)
 	// Registers a handler for new incoming charge point connections.
+	//
+	// Messages from the charge point are read only after the handler returned, so
+	// the handler must not wait for a response from the same charge point
+	// (send requests from another goroutine instead). Keep it short.
 	SetNewChargePointHandler(handler ChargePointConnectionHandler)
 	// Registers a handler for charge point disconnections.
+	//
+	// A new connection from the same charge point is announced only after the
+	// handler returned, so keep it short and bounded.
 	SetChargePointDisconnectedHandler(handler ChargePointConnectionHandler)
 	// Sends an asynchronous request to the charge point.
 	// The charge point will respond with a confirmation message, or with an error if the request was invalid or could not be processed.
