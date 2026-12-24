@@ -294,12 +294,16 @@ type Server struct {
 	// stopped is set by Stop, so that a handshake still in progress cannot
 	// register a connection that would outlive it. Guarded by connMutex.
 	stopped bool
-	// httpServerStarted records that Start configured and started httpServer;
-	// httpServerStopped that Stop then shut it down, so the next Start needs a
-	// fresh one (an http.Server cannot be started again after Shutdown).
-	// Guarded by connMutex.
+	// httpServerStarted records that Start configured httpServer (whether or
+	// not its listen succeeded); httpServerStopped that Stop then shut it
+	// down, so the next Start needs a fresh one (an http.Server cannot be
+	// started again after Shutdown). Guarded by connMutex.
 	httpServerStarted bool
 	httpServerStopped bool
+	// wsPaths holds the listen paths already routed to the websocket handler,
+	// so that a restart does not add the same route again. Guarded by
+	// connMutex.
+	wsPaths map[string]bool
 }
 
 // Creates a new simple websocket server (the websockets are not secured).
@@ -430,31 +434,37 @@ func (server *Server) Start(port int, listenPath string) {
 		server.httpServerStarted = false
 		server.httpServerStopped = false
 	}
-	// A second Start while the server runs only fails to listen below; it
-	// must not reconfigure the running http.Server or drop its connections.
-	configure := !server.httpServerStarted
-	if configure {
+	addr := fmt.Sprintf(":%v", port)
+	// The http.Server is configured once, completely and before any listen,
+	// so that a Start that fails to listen, a retried Start or a concurrent
+	// Start all serve with the same configuration and the shutdown hook. A
+	// further Start while the server runs only fails to listen below; it must
+	// not reconfigure the running http.Server or drop its connections.
+	if !server.httpServerStarted {
 		server.connections = make(map[string]*WebSocket)
 		server.stopped = false
-	}
-	server.httpServerStarted = true
-	httpServer := server.httpServer
-	server.connMutex.Unlock()
-
-	addr := fmt.Sprintf(":%v", port)
-	if configure {
+		httpServer := server.httpServer
 		httpServer.Addr = addr
 		if server.timeoutConfig.HandshakeTimeout > 0 {
 			httpServer.ReadHeaderTimeout = server.timeoutConfig.HandshakeTimeout
 		} else {
 			httpServer.ReadHeaderTimeout = 0
 		}
-
-		server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
-			server.wsHandler(w, r)
-		})
+		if server.wsPaths == nil {
+			server.wsPaths = map[string]bool{}
+		}
+		if !server.wsPaths[listenPath] {
+			server.wsPaths[listenPath] = true
+			server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
+				server.wsHandler(w, r)
+			})
+		}
 		httpServer.Handler = server.httpHandler
+		httpServer.RegisterOnShutdown(server.stopConnections)
+		server.httpServerStarted = true
 	}
+	httpServer := server.httpServer
+	server.connMutex.Unlock()
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -469,9 +479,6 @@ func (server *Server) Start(port int, listenPath string) {
 	defer ln.Close()
 
 	log.Infof("listening on tcp network %v", addr)
-	if configure {
-		httpServer.RegisterOnShutdown(server.stopConnections)
-	}
 	if server.tlsCertificatePath != "" && server.tlsCertificateKey != "" {
 		err = httpServer.ServeTLS(ln, server.tlsCertificatePath, server.tlsCertificateKey)
 	} else {

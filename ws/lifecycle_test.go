@@ -6,10 +6,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -403,4 +405,89 @@ func TestServerMessageHandlerPanicClosesOnlyThatConnection(t *testing.T) {
 	_, msg, err := good.ReadMessage()
 	require.NoError(t, err)
 	require.Equal(t, "hello", string(msg))
+}
+
+// expectClosedByServer fails the test if the server keeps c open.
+func expectClosedByServer(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := c.ReadMessage()
+	var ne net.Error
+	require.False(t, errors.As(err, &ne) && ne.Timeout(), "connection still open 2s after Stop")
+}
+
+// A Start that failed to listen can be retried; Stop then still closes the
+// websocket connections of the retried server.
+func TestServerRetryStartAfterListenFailure(t *testing.T) {
+	port := freeTestPort(t)
+	blocker, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	require.NoError(t, err)
+	s := newTestServer()
+	s.Start(port, serverPath) // returns at once: address in use
+	require.NoError(t, blocker.Close())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Start(port, serverPath)
+	}()
+	require.Eventually(t, func() bool {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	time.Sleep(100 * time.Millisecond)
+	stopWithin(t, s, 5*time.Second)
+	<-done
+	expectClosedByServer(t, c)
+}
+
+// Overlapping Start calls on one server: one of them serves, the other fails
+// to listen, and Stop closes the connections (run with -race).
+func TestServerConcurrentStart(t *testing.T) {
+	s := newTestServer()
+	port := freeTestPort(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.Start(port, serverPath)
+		}()
+	}
+	require.Eventually(t, func() bool {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	c := dialTestServer(t, port, "cp1")
+	defer c.Close()
+	time.Sleep(50 * time.Millisecond)
+	stopWithin(t, s, 5*time.Second)
+	wg.Wait()
+	expectClosedByServer(t, c)
+}
+
+// Restarting a server does not add its websocket route again.
+func TestServerRestartRegistersRouteOnce(t *testing.T) {
+	s := newTestServer()
+	for i := 0; i < 3; i++ {
+		_, done := startTestServer(t, s)
+		stopWithin(t, s, 5*time.Second)
+		<-done
+	}
+	routes := 0
+	require.NoError(t, s.httpHandler.Walk(func(route *mux.Route, router *mux.Router, ancestors []*mux.Route) error {
+		if tpl, err := route.GetPathTemplate(); err == nil && tpl == serverPath {
+			routes++
+		}
+		return nil
+	}))
+	require.Equal(t, 1, routes)
 }
