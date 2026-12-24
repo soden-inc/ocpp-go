@@ -13,7 +13,8 @@ const ISO8601 = "2006-01-02T15:04:05Z"
 // DateTimeFormat to be used for all OCPP messages.
 //
 // The default dateTime format is RFC3339.
-// Change this if another format is desired.
+// Change this if another format is desired. Set it once, before starting any endpoint: changing it
+// while messages are parsed or emitted is a data race.
 var DateTimeFormat = time.RFC3339
 
 // DateTime wraps a time.Time struct, allowing for improved dateTime JSON compatibility.
