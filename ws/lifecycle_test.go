@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -729,4 +730,43 @@ func TestServerTakeoverOfStalledConnectionIsPrompt(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ping", string(msg))
 	require.Less(t, time.Since(start), 2*time.Second, "new connection was served only after %v", time.Since(start))
+}
+
+// A panic in the disconnected handler is contained: it is reported, and later
+// connections with the same id are still served.
+func TestServerDisconnectedHandlerPanicIsContained(t *testing.T) {
+	s := newTestServer()
+	connected := make(chan Channel, 4)
+	s.SetNewClientHandler(func(ws Channel) { connected <- ws })
+	var calls int32
+	s.SetDisconnectedClientHandler(func(ws Channel) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			panic("synthetic handler failure")
+		}
+	})
+	errC := s.Errors()
+	port, done := startTestServer(t, s)
+	defer func() { stopWithin(t, s, 5*time.Second); <-done }()
+
+	for i := 1; i <= 3; i++ {
+		c := dialTestServer(t, port, "cp1")
+		defer c.Close()
+		select {
+		case <-connected:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("connection %d with the same id never announced", i)
+		}
+	}
+	require.Eventually(t, func() bool {
+		for {
+			select {
+			case err := <-errC:
+				if strings.Contains(err.Error(), "disconnected handler panicked") {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}, 3*time.Second, 20*time.Millisecond, "handler failure not reported")
 }

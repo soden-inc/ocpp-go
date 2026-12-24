@@ -709,6 +709,15 @@ out:
 			_ = old.connection.Close()
 		}(oldWs)
 	}
+	go server.writePump(&ws)
+	// The read pump starts only after the new-client handler returned, so the
+	// application hears about a connection before any of its messages. The
+	// defer is registered before anything below can fail, so that ready is
+	// closed whatever happens: later connections with the same id wait on it.
+	defer func() {
+		close(ws.ready)
+		go server.readPump(&ws)
+	}()
 	// Whether the old connection was replaced here or is still being cleaned
 	// up after it closed on its own (its entry stays in the map until its
 	// disconnected handler returned), its disconnected handler completes
@@ -716,13 +725,6 @@ out:
 	if exists {
 		server.notifyDisconnected(oldWs)
 	}
-	go server.writePump(&ws)
-	// The read pump starts only after the new-client handler returned, so the
-	// application hears about a connection before any of its messages.
-	defer func() {
-		close(ws.ready)
-		go server.readPump(&ws)
-	}()
 	if server.newClientHandler != nil {
 		var channel Channel = &ws
 		server.newClientHandler(channel)
@@ -739,10 +741,24 @@ func (server *Server) notifyDisconnected(ws *WebSocket) {
 		ws.handlerMutex.Lock()
 		ws.ended = true
 		ws.handlerMutex.Unlock()
-		if server.disconnectedHandler != nil {
-			server.disconnectedHandler(ws)
-		}
+		server.callDisconnectedHandler(ws)
 	})
+}
+
+// callDisconnectedHandler invokes the disconnected handler. A panic in the
+// handler is recovered and reported, so that it neither ends the process nor
+// keeps later connections with the same id waiting.
+func (server *Server) callDisconnectedHandler(ws *WebSocket) {
+	if server.disconnectedHandler == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("disconnected handler panicked for %s: %v\n%s", ws.ID(), r, debug.Stack())
+			server.error(fmt.Errorf("disconnected handler panicked for %s: %v", ws.ID(), r))
+		}
+	}()
+	server.disconnectedHandler(ws)
 }
 
 func (server *Server) getReadTimeout() time.Time {
