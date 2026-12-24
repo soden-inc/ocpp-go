@@ -159,8 +159,11 @@ func (suite *OcppV16TestSuite) TestCentralSystemSendResponseError() {
 func (suite *OcppV16TestSuite) TestErrorCodes() {
 	t := suite.T()
 	suite.mockWsServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	// Starting an OCPP 1.6 endpoint does not modify the package-level error code
+	ocppj.FormationViolation = ocppj.FormatViolationV2
+	defer func() { ocppj.FormationViolation = ocppj.FormatViolationV16 }()
 	suite.centralSystem.Start(8887, "somePath")
-	assert.Equal(t, ocppj.FormatViolationV16, ocppj.FormationViolation)
+	assert.Equal(t, ocppj.FormatViolationV2, ocppj.FormationViolation)
 }
 
 func (suite *OcppV16TestSuite) TestErrorCodesIndependentOfOtherVersions() {
