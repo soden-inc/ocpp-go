@@ -93,11 +93,14 @@ func tolerateLengthViolations(validationErrors validator.ValidationErrors, clien
 var strictIncoming int32
 
 // SetStrictIncomingValidation enables or disables additional checks of incoming messages, which the
-// default validation does not perform because devices in the field commonly rely on them being absent:
+// default validation does not perform because devices in the field commonly rely on them being absent.
+//
+// By default, a required string field of an OCPP 1.6 message must be present (and not null) in an
+// incoming CALL or CALLRESULT, although it may be empty. With strict incoming validation enabled:
 //
 //   - every payload field whose JSON tag has no omitempty option is required to be present (and not null)
 //     in an incoming CALL or CALLRESULT. Without this check, a missing integer, number or boolean field
-//     reads as zero or false, and a missing string reads as empty;
+//     reads as zero or false;
 //   - the message type number must be an integer.
 //
 // A message failing a check is rejected like any other invalid message (with an occurrence constraint
@@ -115,10 +118,24 @@ func strictIncomingValidation() bool {
 	return isValidationEnabled() && atomic.LoadInt32(&strictIncoming) == 1
 }
 
-// missingField returns the path of the first field that the type requires, but that is absent from
-// the decoded JSON value raw. It returns an empty string if no required field is missing.
-// A field is required if its JSON tag has no omitempty option.
-func missingField(raw interface{}, typ reflect.Type, path string) string {
+// ocpp16Package is the import path prefix of the OCPP 1.6 message types. For these types, a field without
+// the omitempty option in its JSON tag is exactly a field that the OCPP 1.6 JSON schemas list as required.
+const ocpp16Package = "github.com/lorenzodonini/ocpp-go/ocpp1.6/"
+
+// presenceCheck selects the missing fields that missingField reports.
+type presenceCheck int
+
+const (
+	// requiredStrings reports missing string fields of OCPP 1.6 message types. Such a field must be
+	// present, although it may be empty.
+	requiredStrings presenceCheck = iota
+	// requiredFields reports every missing field whose JSON tag has no omitempty option.
+	requiredFields
+)
+
+// missingField returns the namespace (e.g. Call.Payload.IdTag) of the first field that the type requires,
+// but that is absent from the decoded JSON value raw, or null. It returns an empty string if no such field is missing.
+func missingField(raw interface{}, typ reflect.Type, path string, check presenceCheck) string {
 	for typ.Kind() == reflect.Ptr {
 		typ = typ.Elem()
 	}
@@ -129,14 +146,14 @@ func missingField(raw interface{}, typ reflect.Type, path string) string {
 			// Types with their own JSON form, e.g. date-times; decoding has already checked them
 			return ""
 		}
-		return missingStructField(obj, typ, path)
+		return missingStructField(obj, typ, path, check)
 	case reflect.Slice, reflect.Array:
 		arr, ok := raw.([]interface{})
 		if !ok {
 			return ""
 		}
 		for i, element := range arr {
-			if field := missingField(element, typ.Elem(), fmt.Sprintf("%s[%d]", path, i)); field != "" {
+			if field := missingField(element, typ.Elem(), fmt.Sprintf("%s[%d]", path, i), check); field != "" {
 				return field
 			}
 		}
@@ -144,7 +161,7 @@ func missingField(raw interface{}, typ reflect.Type, path string) string {
 	return ""
 }
 
-func missingStructField(obj map[string]interface{}, typ reflect.Type, path string) string {
+func missingStructField(obj map[string]interface{}, typ reflect.Type, path string, check presenceCheck) string {
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
 		tag := f.Tag.Get("json")
@@ -159,7 +176,7 @@ func missingStructField(obj map[string]interface{}, typ reflect.Type, path strin
 				embedded = embedded.Elem()
 			}
 			if embedded.Kind() == reflect.Struct {
-				if field := missingStructField(obj, embedded, path); field != "" {
+				if field := missingStructField(obj, embedded, path, check); field != "" {
 					return field
 				}
 			}
@@ -174,22 +191,28 @@ func missingStructField(obj map[string]interface{}, typ reflect.Type, path strin
 				omitempty = true
 			}
 		}
-		fieldPath := name
-		if path != "" {
-			fieldPath = path + "." + name
-		}
+		fieldPath := path + "." + f.Name
 		value, present := lookupJSONKey(obj, name)
 		if !present || value == nil {
-			if !omitempty {
+			if !omitempty && isRequired(f, typ, check) {
 				return fieldPath
 			}
 			continue
 		}
-		if field := missingField(value, f.Type, fieldPath); field != "" {
+		if field := missingField(value, f.Type, fieldPath, check); field != "" {
 			return field
 		}
 	}
 	return ""
+}
+
+func isRequired(f reflect.StructField, parent reflect.Type, check presenceCheck) bool {
+	switch check {
+	case requiredFields:
+		return true
+	default:
+		return f.Type.Kind() == reflect.String && strings.HasPrefix(parent.PkgPath(), ocpp16Package)
+	}
 }
 
 // lookupJSONKey looks up a key the way encoding/json matches object keys to fields:

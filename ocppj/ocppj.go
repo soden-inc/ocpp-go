@@ -433,17 +433,25 @@ func parseRawJsonConfirmation(raw interface{}, confirmationType reflect.Type) (o
 	return result, nil
 }
 
-// missingRequiredField returns the first required field of the payload type that is absent from the raw payload,
-// if strict incoming validation is enabled.
-func (endpoint *Endpoint) missingRequiredField(rawPayload interface{}, payload interface{}) string {
-	if !strictIncomingValidation() || payload == nil {
+// missingRequiredField returns the first required field of the payload type that is absent from the raw payload.
+//
+// On OCPP 1.6 endpoints, string fields that the OCPP 1.6 schemas require are always checked: they may be empty,
+// but not missing. With strict incoming validation, every field whose JSON tag has no omitempty option is checked.
+func (endpoint *Endpoint) missingRequiredField(rawPayload interface{}, payload interface{}, path string) string {
+	if !isValidationEnabled() || payload == nil {
+		return ""
+	}
+	check := requiredStrings
+	if strictIncomingValidation() {
+		check = requiredFields
+	} else if endpoint.dialect != ocpp.V16 {
 		return ""
 	}
 	if rawPayload == nil {
 		// A null payload is decoded as an empty object
 		rawPayload = map[string]interface{}{}
 	}
-	return missingField(rawPayload, reflect.TypeOf(payload), "")
+	return missingField(rawPayload, reflect.TypeOf(payload), path, check)
 }
 
 // validateIncoming validates a CALL or CALLRESULT received from the peer, unless message validation is disabled.
@@ -516,7 +524,7 @@ func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState Cl
 			Action:        action,
 			Payload:       request,
 		}
-		if field := endpoint.missingRequiredField(arr[3], request); field != "" {
+		if field := endpoint.missingRequiredField(arr[3], request, "Call.Payload"); field != "" {
 			return nil, ocpp.NewError(endpoint.occurrenceConstraintViolation(), fmt.Sprintf("Field %s required but not found for feature %s", field, action), uniqueId)
 		}
 		if validationErr := endpoint.validateIncoming(call, clientID, uniqueId, action); validationErr != nil {
@@ -542,7 +550,7 @@ func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState Cl
 			UniqueId:      uniqueId,
 			Payload:       confirmation,
 		}
-		if field := endpoint.missingRequiredField(arr[2], confirmation); field != "" {
+		if field := endpoint.missingRequiredField(arr[2], confirmation, "CallResult.Payload"); field != "" {
 			return nil, ocpp.NewError(endpoint.occurrenceConstraintViolation(), fmt.Sprintf("Field %s required but not found for feature %s", field, request.GetFeatureName()), uniqueId)
 		}
 		if validationErr := endpoint.validateIncoming(callResult, clientID, uniqueId, request.GetFeatureName()); validationErr != nil {

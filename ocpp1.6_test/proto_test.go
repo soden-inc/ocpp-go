@@ -289,10 +289,10 @@ func (suite *OcppV16TestSuite) TestStrictIncomingValidation() {
 		message  string
 		expected string
 	}{
-		{missingTransactionId, `[4,"1234","OccurenceConstraintViolation","Field transactionId required but not found for feature StopTransaction",{}]`},
-		{`[2,"1235","StopTransaction",{"transactionId":1,"meterStop":100,"timestamp":"2020-01-01T00:00:00Z","transactionData":[{"timestamp":"2020-01-01T00:00:00Z","sampledValue":[{"unit":"Wh"}]}]}]`, `[4,"1235","OccurenceConstraintViolation","Field transactionData[0].sampledValue[0].value required but not found for feature StopTransaction",{}]`},
-		{`[2,"1236","StatusNotification",{"errorCode":"NoError","status":"Available"}]`, `[4,"1236","OccurenceConstraintViolation","Field connectorId required but not found for feature StatusNotification",{}]`},
-		{`[2,"1237","StatusNotification",{"connectorId":null,"errorCode":"NoError","status":"Available"}]`, `[4,"1237","OccurenceConstraintViolation","Field connectorId required but not found for feature StatusNotification",{}]`},
+		{missingTransactionId, `[4,"1234","OccurenceConstraintViolation","Field Call.Payload.TransactionId required but not found for feature StopTransaction",{}]`},
+		{`[2,"1235","StopTransaction",{"transactionId":1,"meterStop":100,"timestamp":"2020-01-01T00:00:00Z","transactionData":[{"timestamp":"2020-01-01T00:00:00Z","sampledValue":[{"unit":"Wh"}]}]}]`, `[4,"1235","OccurenceConstraintViolation","Field Call.Payload.TransactionData[0].SampledValue[0].Value required but not found for feature StopTransaction",{}]`},
+		{`[2,"1236","StatusNotification",{"errorCode":"NoError","status":"Available"}]`, `[4,"1236","OccurenceConstraintViolation","Field Call.Payload.ConnectorId required but not found for feature StatusNotification",{}]`},
+		{`[2,"1237","StatusNotification",{"connectorId":null,"errorCode":"NoError","status":"Available"}]`, `[4,"1237","OccurenceConstraintViolation","Field Call.Payload.ConnectorId required but not found for feature StatusNotification",{}]`},
 		{`[2.5,"1238","Heartbeat",{}]`, `[4,"1238","FormationViolation","Invalid element 2.5 at 0, expected message type (int)",{}]`},
 	} {
 		err := suite.mockWsServer.MessageHandler(channel, []byte(test.message))
