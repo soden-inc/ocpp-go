@@ -2,6 +2,7 @@ package ocpp2
 
 import (
 	"fmt"
+	stdlog "log"
 	"reflect"
 
 	"github.com/lorenzodonini/ocpp-go/internal/callbackqueue"
@@ -63,6 +64,38 @@ func (cs *csms) error(err error) {
 	if cs.errC != nil {
 		cs.errC <- err
 	}
+}
+
+// reportPanic reports a recovered panic on the error channel without blocking, and on
+// the standard logger when nobody is reading the error channel.
+func (cs *csms) reportPanic(err error) {
+	if cs.errC != nil {
+		select {
+		case cs.errC <- err:
+			return
+		default:
+		}
+	}
+	stdlog.Print(err)
+}
+
+// recoverHandlerPanic must be deferred by goroutines that run application handlers or
+// callbacks, where nothing else recovers a panic. The panic is reported, and the other
+// charging stations are served as before. If respond is set, the charge
+// point's request is answered with an InternalError, so it does not wait for its timeout.
+func (cs *csms) recoverHandlerPanic(what string, chargingStationID string, requestID string, respond bool) {
+	if r := recover(); r != nil {
+		cs.reportPanic(fmt.Errorf("recovered from panic in %s for charging station %s, request %s: %v", what, chargingStationID, requestID, r))
+		if respond {
+			_ = cs.server.SendError(chargingStationID, requestID, ocppj.InternalError, "internal error while handling the request", nil)
+		}
+	}
+}
+
+// invokeCallback runs the callback of a request sent to a charging station.
+func (cs *csms) invokeCallback(chargingStationID string, callback func(confirmation ocpp.Response, err error), confirmation ocpp.Response, err error) {
+	defer cs.recoverHandlerPanic("request callback", chargingStationID, "", false)
+	callback(confirmation, err)
 }
 
 func (cs *csms) Errors() <-chan error {
@@ -948,6 +981,7 @@ func (cs *csms) handleIncomingRequest(chargingStation ChargingStationConnection,
 	var err error
 	// Execute in separate goroutine, so the caller goroutine is available
 	go func() {
+		defer cs.recoverHandlerPanic(action+" handler", chargingStation.ID(), requestId, true)
 		switch action {
 		case provisioning.BootNotificationFeatureName:
 			response, err = cs.provisioningHandler.OnBootNotification(chargingStation.ID(), request.(*provisioning.BootNotificationRequest))
@@ -1010,7 +1044,7 @@ func (cs *csms) handleIncomingRequest(chargingStation ChargingStationConnection,
 func (cs *csms) handleIncomingResponse(chargingStation ChargingStationConnection, response ocpp.Response, requestId string) {
 	if callback, ok := cs.callbackQueue.Dequeue(chargingStation.ID()); ok {
 		// Execute in separate goroutine, so the caller goroutine is available
-		go callback(response, nil)
+		go cs.invokeCallback(chargingStation.ID(), callback, response, nil)
 	} else {
 		err := fmt.Errorf("no handler available for call of type %v from client %s for request %s", response.GetFeatureName(), chargingStation.ID(), requestId)
 		cs.error(err)
@@ -1020,7 +1054,7 @@ func (cs *csms) handleIncomingResponse(chargingStation ChargingStationConnection
 func (cs *csms) handleIncomingError(chargingStation ChargingStationConnection, err *ocpp.Error, details interface{}) {
 	if callback, ok := cs.callbackQueue.Dequeue(chargingStation.ID()); ok {
 		// Execute in separate goroutine, so the caller goroutine is available
-		go callback(nil, err)
+		go cs.invokeCallback(chargingStation.ID(), callback, nil, err)
 	} else {
 		cs.error(fmt.Errorf("no handler available for call error %w from client %s", err, chargingStation.ID()))
 	}
@@ -1029,7 +1063,7 @@ func (cs *csms) handleIncomingError(chargingStation ChargingStationConnection, e
 func (cs *csms) handleCanceledRequest(chargePointID string, request ocpp.Request, err *ocpp.Error) {
 	if callback, ok := cs.callbackQueue.Dequeue(chargePointID); ok {
 		// Execute in separate goroutine, so the caller goroutine is available
-		go callback(nil, err)
+		go cs.invokeCallback(chargePointID, callback, nil, err)
 	} else {
 		err := fmt.Errorf("no handler available for canceled request %s for client %s: %w",
 			request.GetFeatureName(), chargePointID, err)
