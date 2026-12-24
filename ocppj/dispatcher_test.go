@@ -197,8 +197,8 @@ func (s *ServerDispatcherTestSuite) TestDeleteClient() {
 	assert.True(t, ok)
 	// Delete client
 	s.dispatcher.DeleteClient(clientID)
-	// Pending request is still expected to be there
-	assert.True(t, s.state.HasPendingRequest(clientID))
+	// The request in flight was canceled with the rest of the queue
+	assert.False(t, s.state.HasPendingRequest(clientID))
 }
 
 func (s *ServerDispatcherTestSuite) TestServerDispatcherTimeout() {
@@ -360,9 +360,9 @@ func (s *ServerDispatcherTestSuite) TestServerDispatcherStaysAliveOnTimeoutDurin
 }
 
 // A charge point that drops off the network while a request is in flight has its queue
-// removed, but the pending request outlives it and still times out. Handling that
-// timeout must not reach into the queue that is no longer there: the dispatcher runs a
-// whole fleet, so a panic here takes every other charge point down with it.
+// removed while the request's timer is still running. Handling that timeout must not
+// reach into the queue that is no longer there, and the dispatcher must go on serving
+// every other charge point.
 func (s *ServerDispatcherTestSuite) TestServerDispatcherTimeoutAfterClientDeleted() {
 	t := s.T()
 	const (
@@ -400,7 +400,7 @@ func (s *ServerDispatcherTestSuite) TestServerDispatcherTimeoutAfterClientDelete
 	require.NoError(t, s.dispatcher.SendRequest(goneID, newBundle()))
 	<-dispatched[goneID]
 	s.dispatcher.DeleteClient(goneID)
-	require.True(t, s.state.HasPendingRequest(goneID))
+	require.False(t, s.state.HasPendingRequest(goneID))
 	// Another charge point must be served normally while that timeout elapses.
 	time.Sleep(2 * timeout)
 	s.dispatcher.CreateClient(aliveID)

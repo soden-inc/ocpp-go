@@ -360,9 +360,11 @@ type ServerDispatcher interface {
 	// The dispatcher takes care of removing the request marked by the requestID from
 	// that client's pending requests. It will then attempt to process the next queued request.
 	CompleteRequest(clientID string, requestID string)
-	// Sets a callback to be invoked when a request gets canceled, due to network timeouts.
+	// Sets a callback to be invoked when a request gets canceled, due to network timeouts,
+	// write errors or the client disconnecting (see DeleteClient).
 	// The callback passes the original client ID, message ID, and request struct of the failed request,
-	// along with an error.
+	// along with an error. It is invoked at most once per request, and never for a request
+	// whose response was delivered.
 	//
 	// Calling Stop on the dispatcher will not trigger this callback.
 	//
@@ -553,9 +555,18 @@ func (d *DefaultServerDispatcher) CreateClient(clientID string) {
 }
 
 func (d *DefaultServerDispatcher) DeleteClient(clientID string) {
+	// The requests of the removed queue, including the one in flight, will never get an
+	// answer. They are taken off the queue and cleared from the pending state in the same
+	// step that removes the queue, under queueMutex like in takeRequest: a response or a
+	// timeout racing the disconnect ends a request either there or here, never in both.
 	d.queueMutex.Lock()
+	q, found := d.queueMap.Get(clientID)
 	d.queueMap.Remove(clientID)
 	delete(d.generations, clientID)
+	var discarded []RequestBundle
+	if found {
+		discarded = d.popDiscarded(clientID, q)
+	}
 	d.queueMutex.Unlock()
 	d.mutex.RLock()
 	running, deletedC, stoppedC := d.running, d.deletedChannel, d.stoppedC
@@ -565,6 +576,37 @@ func (d *DefaultServerDispatcher) DeleteClient(clientID string) {
 		// The pump recognizes a request in flight on the removed queue by its generation,
 		// whenever it gets to this client next.
 		signalClient(deletedC, stoppedC, dispatchEvent{clientID: clientID})
+	}
+	if !found {
+		return
+	}
+	// Cancel them in order. A SendRequest that looked the queue up before it was removed
+	// may still push to it; such requests are never dispatched and are canceled as well.
+	for len(discarded) > 0 {
+		for _, bundle := range discarded {
+			log.Infof("request %v for %v canceled, client disconnected", bundle.Call.UniqueId, clientID)
+			d.cancelRequest(clientID, bundle, ocpp.NewError(GenericError, "client disconnected, no response received from client", bundle.Call.UniqueId))
+		}
+		d.queueMutex.Lock()
+		discarded = d.popDiscarded(clientID, q)
+		d.queueMutex.Unlock()
+	}
+}
+
+// popDiscarded empties q, a queue that was removed, and clears the pending state of its
+// requests. The caller holds queueMutex.
+func (d *DefaultServerDispatcher) popDiscarded(clientID string, q RequestQueue) []RequestBundle {
+	var discarded []RequestBundle
+	for {
+		bundle, ok := q.Pop().(RequestBundle)
+		if !ok {
+			return discarded
+		}
+		if bundle.Call == nil {
+			continue
+		}
+		d.pendingRequestState.DeletePendingRequest(clientID, bundle.Call.UniqueId)
+		discarded = append(discarded, bundle)
 	}
 }
 

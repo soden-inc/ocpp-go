@@ -658,6 +658,76 @@ func TestServerSurvivesPanicInResponseHandler(t *testing.T) {
 	eventually(t, "next request written", func() bool { return len(s.ws.calls("cp")) == 2 })
 }
 
+// Requests that are discarded because their client disconnected get the request-canceled
+// callback, as DeleteClient documents: each one exactly once, in order, the request in
+// flight included.
+func TestServerDisconnectCancelsDiscardedRequests(t *testing.T) {
+	s := newLifecycleServer(time.Minute, nil)
+	var mu sync.Mutex
+	var canceled []string
+	s.SetCanceledRequestHandler(func(_ string, requestID string, _ ocpp.Request, err *ocpp.Error) {
+		require.Equal(t, ocppj.GenericError, err.Code)
+		mu.Lock()
+		canceled = append(canceled, requestID)
+		mu.Unlock()
+	})
+	s.Start(0, "/")
+	defer s.Stop()
+	s.ws.connect("cp")
+	ids := []string{s.send(t, "cp"), s.send(t, "cp"), s.send(t, "cp")}
+	eventually(t, "first request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+	s.ws.disconnect("cp")
+	mu.Lock()
+	require.Equal(t, ids, canceled)
+	mu.Unlock()
+	// The charge point comes back; nothing of the old connection is sent or canceled again.
+	s.ws.connect("cp")
+	next := s.send(t, "cp")
+	eventually(t, "request of the new connection written", func() bool { return len(s.ws.calls("cp")) == 2 })
+	require.Equal(t, next, uniqueIdOf(t, s.ws.calls("cp")[1]))
+	mu.Lock()
+	require.Len(t, canceled, 3)
+	mu.Unlock()
+}
+
+// A response, a timeout and a disconnect racing each other end each request exactly once.
+func TestServerRequestsEndOnceWhenResponseTimeoutAndDisconnectRace(t *testing.T) {
+	const timeout = 20 * time.Millisecond
+	for i := 0; i < 30; i++ {
+		s := newLifecycleServer(timeout, nil)
+		var mu sync.Mutex
+		outcomes := map[string]int{}
+		record := func(requestID string) {
+			mu.Lock()
+			outcomes[requestID]++
+			mu.Unlock()
+		}
+		s.SetCanceledRequestHandler(func(_ string, requestID string, _ ocpp.Request, _ *ocpp.Error) { record(requestID) })
+		s.SetResponseHandler(func(_ ws.Channel, _ ocpp.Response, requestID string) { record(requestID) })
+		s.Start(0, "/")
+		s.ws.connect("cp")
+		ids := []string{s.send(t, "cp"), s.send(t, "cp"), s.send(t, "cp")}
+		eventually(t, "first request written", func() bool { return len(s.ws.calls("cp")) == 1 })
+		first := s.ws.calls("cp")[0]
+		time.Sleep(timeout - time.Duration(i%5)*time.Millisecond)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = s.ws.deliver("cp", fmt.Sprintf(`[3,"%s",{"mockValue":"abcdefgh"}]`, uniqueIdOf(t, first)))
+		}()
+		go func() { defer wg.Done(); s.ws.disconnect("cp") }()
+		wg.Wait()
+		time.Sleep(2 * timeout)
+		s.Stop()
+		mu.Lock()
+		for _, id := range ids {
+			require.Equal(t, 1, outcomes[id], "attempt %d: request %s ended %d times", i, id, outcomes[id])
+		}
+		mu.Unlock()
+	}
+}
+
 // panickingState stands in for any failure while a received message is handled.
 type panickingState struct{ ocppj.ServerState }
 
