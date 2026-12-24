@@ -43,7 +43,7 @@ func isValidUpdateStatus(fl validator.FieldLevel) bool {
 }
 
 type AuthorizationData struct {
-	IdTag     string           `json:"idTag" validate:"required,max=20"`
+	IdTag     string           `json:"idTag" validate:"max=20"`
 	IdTagInfo *types.IdTagInfo `json:"idTagInfo,omitempty"` //TODO: validate required if update type is Full
 }
 

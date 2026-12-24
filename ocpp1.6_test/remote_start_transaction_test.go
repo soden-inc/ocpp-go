@@ -20,7 +20,7 @@ func (suite *OcppV16TestSuite) TestRemoteStartTransactionRequestValidation() {
 		{core.RemoteStartTransactionRequest{IdTag: "12345", ConnectorId: newInt(1)}, true},
 		{core.RemoteStartTransactionRequest{IdTag: "12345"}, true},
 		{core.RemoteStartTransactionRequest{IdTag: "12345", ConnectorId: newInt(-1)}, false},
-		{core.RemoteStartTransactionRequest{}, false},
+		{core.RemoteStartTransactionRequest{}, true},
 		{core.RemoteStartTransactionRequest{IdTag: ">20..................", ConnectorId: newInt(1)}, false},
 	}
 	ExecuteGenericTestTable(t, requestTable)

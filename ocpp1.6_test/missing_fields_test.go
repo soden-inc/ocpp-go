@@ -49,6 +49,14 @@ func TestMissingRequiredStringFieldsRejected(t *testing.T) {
 		{core.StopTransactionFeatureName, `{"transactionId":1,"meterStop":0,"timestamp":` + timestamp + `,"transactionData":[{"timestamp":` + timestamp + `,"sampledValue":[{"unit":"Wh"}]}]}`, "Call.Payload.TransactionData[0].SampledValue[0].Value"},
 		{core.ChangeConfigurationFeatureName, `{"key":"key1"}`, "Call.Payload.Value"},
 		{core.ChangeConfigurationFeatureName, `{"key":"key1","value":""}`, ""},
+		{core.ChangeConfigurationFeatureName, `{"value":"value1"}`, "Call.Payload.Key"},
+		{core.ChangeConfigurationFeatureName, `{"key":"","value":"value1"}`, ""},
+		{core.RemoteStartTransactionFeatureName, `{}`, "Call.Payload.IdTag"},
+		{core.RemoteStartTransactionFeatureName, `{"idTag":""}`, ""},
+		{reservation.ReserveNowFeatureName, `{"connectorId":1,"expiryDate":` + timestamp + `,"reservationId":1}`, "Call.Payload.IdTag"},
+		{reservation.ReserveNowFeatureName, `{"connectorId":1,"expiryDate":` + timestamp + `,"idTag":"","reservationId":1}`, ""},
+		{localauth.SendLocalListFeatureName, `{"listVersion":1,"updateType":"Differential","localAuthorizationList":[{"idTagInfo":{"status":"Accepted"}}]}`, "Call.Payload.LocalAuthorizationList[0].IdTag"},
+		{localauth.SendLocalListFeatureName, `{"listVersion":1,"updateType":"Differential","localAuthorizationList":[{"idTag":"","idTagInfo":{"status":"Accepted"}}]}`, ""},
 	}
 	for _, strict := range []bool{false, true} {
 		ocppj.SetStrictIncomingValidation(strict)
