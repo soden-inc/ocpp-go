@@ -369,8 +369,15 @@ type CSMS interface {
 	// Registers a handler for new incoming Charging station connections.
 	SetNewChargingStationValidationHandler(handler ws.CheckClientHandler)
 	// Registers a handler for new incoming Charging station connections.
+	//
+	// Messages from the charging station are read only after the handler returned, so
+	// the handler must not wait for a response from the same charging station
+	// (send requests from another goroutine instead). Keep it short.
 	SetNewChargingStationHandler(handler ChargingStationConnectionHandler)
 	// Registers a handler for Charging station disconnections.
+	//
+	// A new connection from the same charging station is announced only after the
+	// handler returned, so keep it short and bounded.
 	SetChargingStationDisconnectedHandler(handler ChargingStationConnectionHandler)
 	// Sends an asynchronous request to a Charging Station, identified by the clientId.
 	// The charging station will respond with a confirmation message, or with an error if the request was invalid or could not be processed.
