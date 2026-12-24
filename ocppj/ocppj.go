@@ -467,7 +467,7 @@ func (endpoint *Endpoint) validateIncoming(message interface{}, clientID string,
 	if !ok {
 		return ocpp.NewError(GenericError, err.Error(), messageId)
 	}
-	validationErrors = tolerateLengthViolations(validationErrors, clientID, messageId, feature)
+	validationErrors = tolerateLengthViolations(message, validationErrors, clientID, messageId, feature)
 	if len(validationErrors) == 0 {
 		return nil
 	}
