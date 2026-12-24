@@ -522,7 +522,9 @@ func TestWebsocketClientConnectionBreak(t *testing.T) {
 	host := fmt.Sprintf("localhost:%v", serverPort)
 	u := url.URL{Scheme: "ws", Host: host, Path: testPath}
 	// Wait for connection to be established, then break the connection
+	broken := make(chan struct{})
 	go func() {
+		defer close(broken)
 		timer := time.NewTimer(1 * time.Second)
 		<-timer.C
 		wsClient.mutex.Lock()
@@ -537,7 +539,10 @@ func TestWebsocketClientConnectionBreak(t *testing.T) {
 	assert.True(t, result)
 	result = <-disconnected
 	assert.True(t, result)
-	// Cleanup
+	<-broken
+	// Cleanup: stop the client too, so that it does not reconnect to the
+	// server of a later test.
+	wsClient.Stop()
 	wsServer.Stop()
 }
 
