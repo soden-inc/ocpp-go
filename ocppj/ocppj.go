@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
+	"sync/atomic"
 
 	"github.com/lorenzodonini/ocpp-go/logging"
 
@@ -18,8 +20,8 @@ import (
 // The validator, used for validating incoming/outgoing OCPP messages.
 var Validate = validator.New()
 
-// The internal validation settings. Enabled by default.
-var validationEnabled bool
+// The internal validation settings. Enabled (1) by default. Accessed atomically.
+var validationEnabled int32
 
 // The internal verbose logger
 var log logging.Logger
@@ -29,7 +31,7 @@ var EscapeHTML = true
 func init() {
 	_ = Validate.RegisterValidation("errorCode", IsErrorCodeValid)
 	log = &logging.VoidLogger{}
-	validationEnabled = true
+	validationEnabled = 1
 }
 
 // Sets a custom Logger implementation, allowing the ocpp-j package to log events.
@@ -58,7 +60,15 @@ func SetHTMLEscape(flag bool) {
 // ⚠️ Use at your own risk! When disabled, outgoing and incoming OCPP messages will not be validated anymore,
 // potentially leading to errors.
 func SetMessageValidation(enabled bool) {
-	validationEnabled = enabled
+	var v int32
+	if enabled {
+		v = 1
+	}
+	atomic.StoreInt32(&validationEnabled, v)
+}
+
+func isValidationEnabled() bool {
+	return atomic.LoadInt32(&validationEnabled) == 1
 }
 
 // MessageType identifies the type of message exchanged between two OCPP endpoints.
@@ -196,6 +206,9 @@ const (
 	GenericError                  ocpp.ErrorCode = "GenericError"                  // Any other error not covered by the previous ones.
 	FormatViolationV2             ocpp.ErrorCode = "FormatViolation"               // Payload for Action is syntactically incorrect. This is only valid for OCPP 2.0.1
 	FormatViolationV16            ocpp.ErrorCode = "FormationViolation"            // Payload for Action is syntactically incorrect or not conform the PDU structure for Action. This is only valid for OCPP 1.6
+
+	OccurrenceConstraintViolationV2  ocpp.ErrorCode = "OccurrenceConstraintViolation" // Same as OccurrenceConstraintViolation. Valid for OCPP 2.0.1
+	OccurrenceConstraintViolationV16 ocpp.ErrorCode = "OccurenceConstraintViolation"  // OCPP 1.6 spelling of OccurrenceConstraintViolation: the typo is part of the 1.6 protocol and kept by its errata
 )
 
 var (
@@ -205,7 +218,7 @@ var (
 func IsErrorCodeValid(fl validator.FieldLevel) bool {
 	code := ocpp.ErrorCode(fl.Field().String())
 	switch code {
-	case NotImplemented, NotSupported, InternalError, MessageTypeNotSupported, ProtocolError, SecurityError, FormationViolation, PropertyConstraintViolation, OccurrenceConstraintViolation, TypeConstraintViolation, GenericError:
+	case NotImplemented, NotSupported, InternalError, MessageTypeNotSupported, ProtocolError, SecurityError, FormationViolation, FormatViolationV16, FormatViolationV2, PropertyConstraintViolation, OccurrenceConstraintViolation, OccurrenceConstraintViolationV16, TypeConstraintViolation, GenericError:
 		return true
 	}
 	return false
@@ -231,6 +244,18 @@ func ParseJsonMessage(dataJson string) ([]interface{}, error) {
 	return ParseRawJsonMessage(rawJson)
 }
 
+// isCallMessage reports whether the elements of a raw OCPP-J message describe a CALL.
+//
+// Only a CALL may be answered with a CALLERROR. A message with an unknown message type is ignored,
+// as required by OCPP-J 1.6 (section 4.1.3) and the OCPP 2.0.1 errata.
+func isCallMessage(arr []interface{}) bool {
+	if len(arr) == 0 {
+		return false
+	}
+	rawTypeId, ok := arr[0].(float64)
+	return ok && MessageType(rawTypeId) == CALL
+}
+
 func ocppMessageToJson(message interface{}) ([]byte, error) {
 	jsonData, err := jsonMarshal(message)
 	if err != nil {
@@ -252,12 +277,12 @@ func getValueLength(value interface{}) int {
 	}
 }
 
-func occurenceViolation(fieldError validator.FieldError, messageId, feature string) *ocpp.Error {
+func (endpoint *Endpoint) occurenceViolation(fieldError validator.FieldError, messageId, feature string) *ocpp.Error {
 	description := fmt.Sprintf("Field %s required but not found", fieldError.Namespace())
 	if feature != "" {
 		description = fmt.Sprintf("%s for feature %s", description, feature)
 	}
-	return ocpp.NewError(OccurrenceConstraintViolation, description, messageId)
+	return ocpp.NewError(endpoint.occurrenceConstraintViolation(), description, messageId)
 }
 
 func propertyConstraintViolation(fieldError validator.FieldError, details, messageId, feature string) *ocpp.Error {
@@ -272,11 +297,11 @@ func propertyConstraintViolation(fieldError validator.FieldError, details, messa
 	)
 }
 
-func errorFromValidation(validationErrors validator.ValidationErrors, messageId string, feature string) *ocpp.Error {
+func (endpoint *Endpoint) errorFromValidation(validationErrors validator.ValidationErrors, messageId string, feature string) *ocpp.Error {
 	for _, el := range validationErrors {
 		switch el.ActualTag() {
 		case "required":
-			return occurenceViolation(el, messageId, feature)
+			return endpoint.occurenceViolation(el, messageId, feature)
 		case "max":
 			return propertyConstraintViolation(el, "maximum", messageId, feature)
 		case "min":
@@ -309,6 +334,42 @@ func jsonMarshal(t interface{}) ([]byte, error) {
 // The endpoint keeps state for supported OCPP profiles and current pending requests.
 type Endpoint struct {
 	Profiles []*ocpp.Profile
+	dialect  ocpp.Dialect
+}
+
+// SetDialect sets the OCPP version spoken by the endpoint.
+// The dialect selects the version-specific error codes the endpoint reports, independently of other
+// endpoints in the same process.
+// Without a dialect, the endpoint uses the package-level FormationViolation and OccurrenceConstraintViolation.
+func (endpoint *Endpoint) SetDialect(d ocpp.Dialect) {
+	endpoint.dialect = d
+}
+
+// Dialect returns the OCPP version spoken by the endpoint, as set by SetDialect.
+func (endpoint *Endpoint) Dialect() ocpp.Dialect {
+	return endpoint.dialect
+}
+
+func (endpoint *Endpoint) formatViolation() ocpp.ErrorCode {
+	switch endpoint.dialect {
+	case ocpp.V16:
+		return FormatViolationV16
+	case ocpp.V2:
+		return FormatViolationV2
+	default:
+		return FormationViolation
+	}
+}
+
+func (endpoint *Endpoint) occurrenceConstraintViolation() ocpp.ErrorCode {
+	switch endpoint.dialect {
+	case ocpp.V16:
+		return OccurrenceConstraintViolationV16
+	case ocpp.V2:
+		return OccurrenceConstraintViolationV2
+	default:
+		return OccurrenceConstraintViolation
+	}
 }
 
 // Adds support for a new profile on the endpoint.
@@ -372,40 +433,90 @@ func parseRawJsonConfirmation(raw interface{}, confirmationType reflect.Type) (o
 	return result, nil
 }
 
+// missingRequiredField returns the first required field of the payload type that is absent from the raw payload.
+//
+// Only fields of OCPP 1.6 message types are checked, since for these types a JSON tag without the omitempty
+// option marks exactly the fields that the OCPP 1.6 schemas require. String fields are always checked:
+// they may be empty, but not missing. With strict incoming validation, every such field is checked.
+// The required fields of OCPP 2.0.1 and custom message types are only checked by their validation tags.
+func (endpoint *Endpoint) missingRequiredField(rawPayload interface{}, payload interface{}, path string) string {
+	if !isValidationEnabled() || payload == nil {
+		return ""
+	}
+	check := requiredStrings
+	if strictIncomingValidation() {
+		check = requiredFields
+	}
+	if rawPayload == nil {
+		// A null payload is decoded as an empty object
+		rawPayload = map[string]interface{}{}
+	}
+	return missingField(rawPayload, reflect.TypeOf(payload), path, check)
+}
+
+// validateIncoming validates a CALL or CALLRESULT received from the peer, unless message validation is disabled.
+func (endpoint *Endpoint) validateIncoming(message interface{}, clientID string, messageId string, feature string) *ocpp.Error {
+	if !isValidationEnabled() {
+		return nil
+	}
+	err := Validate.Struct(message)
+	if err == nil {
+		return nil
+	}
+	validationErrors, ok := err.(validator.ValidationErrors)
+	if !ok {
+		return ocpp.NewError(GenericError, err.Error(), messageId)
+	}
+	validationErrors = tolerateLengthViolations(message, validationErrors, clientID, messageId, feature)
+	if len(validationErrors) == 0 {
+		return nil
+	}
+	return endpoint.errorFromValidation(validationErrors, messageId, feature)
+}
+
 // Parses an OCPP-J message. The function expects an array of elements, as contained in the JSON message.
 //
 // Pending requests are automatically cleared, in case the received message is a CallResponse or CallError.
 func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState ClientState) (Message, error) {
+	return endpoint.parseMessage(arr, pendingRequestState, "")
+}
+
+// parseMessage parses a message received for clientID; see ParseMessage.
+func (endpoint *Endpoint) parseMessage(arr []interface{}, pendingRequestState ClientState, clientID string) (Message, error) {
 	// Checking message fields
 	if len(arr) < 3 {
-		return nil, ocpp.NewError(FormationViolation, "Invalid message. Expected array length >= 3", "")
+		return nil, ocpp.NewError(endpoint.formatViolation(), "Invalid message. Expected array length >= 3", "")
 	}
 	rawTypeId, ok := arr[0].(float64)
 	if !ok {
-		return nil, ocpp.NewError(FormationViolation, fmt.Sprintf("Invalid element %v at 0, expected message type (int)", arr[0]), "")
+		return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 0, expected message type (int)", arr[0]), "")
 	}
 	typeId := MessageType(rawTypeId)
 	uniqueId, ok := arr[1].(string)
 	if !ok {
-		return nil, ocpp.NewError(FormationViolation, fmt.Sprintf("Invalid element %v at 1, expected unique ID (string)", arr[1]), uniqueId)
+		return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 1, expected unique ID (string)", arr[1]), uniqueId)
+	}
+	if strictIncomingValidation() && rawTypeId != math.Trunc(rawTypeId) {
+		return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 0, expected message type (int)", arr[0]), uniqueId)
 	}
 	// Parse message
 	if typeId == CALL {
 		if len(arr) != 4 {
-			return nil, ocpp.NewError(FormationViolation, "Invalid Call message. Expected array length 4", uniqueId)
+			return nil, ocpp.NewError(endpoint.formatViolation(), "Invalid Call message. Expected array length 4", uniqueId)
 		}
 		action, ok := arr[2].(string)
 		if !ok {
-			return nil, ocpp.NewError(FormationViolation, fmt.Sprintf("Invalid element %v at 2, expected action (string)", arr[2]), "")
+			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 2, expected action (string)", arr[2]), uniqueId)
 		}
 
 		profile, ok := endpoint.GetProfileForFeature(action)
 		if !ok {
-			return nil, ocpp.NewError(NotSupported, fmt.Sprintf("Unsupported feature %v", action), uniqueId)
+			// The action is not known by this endpoint
+			return nil, ocpp.NewError(NotImplemented, fmt.Sprintf("Unsupported feature %v", action), uniqueId)
 		}
 		request, err := profile.ParseRequest(action, arr[3], parseRawJsonRequest)
 		if err != nil {
-			return nil, ocpp.NewError(FormationViolation, err.Error(), uniqueId)
+			return nil, ocpp.NewError(endpoint.formatViolation(), err.Error(), uniqueId)
 		}
 		call := Call{
 			MessageTypeId: CALL,
@@ -413,9 +524,11 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			Action:        action,
 			Payload:       request,
 		}
-		err = Validate.Struct(call)
-		if err != nil {
-			return nil, errorFromValidation(err.(validator.ValidationErrors), uniqueId, action)
+		if field := endpoint.missingRequiredField(arr[3], request, "Call.Payload"); field != "" {
+			return nil, ocpp.NewError(endpoint.occurrenceConstraintViolation(), fmt.Sprintf("Field %s required but not found for feature %s", field, action), uniqueId)
+		}
+		if validationErr := endpoint.validateIncoming(call, clientID, uniqueId, action); validationErr != nil {
+			return nil, validationErr
 		}
 		return &call, nil
 	} else if typeId == CALL_RESULT {
@@ -424,19 +537,24 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			log.Infof("No previous request %v sent. Discarding response message", uniqueId)
 			return nil, nil
 		}
-		profile, _ := endpoint.GetProfileForFeature(request.GetFeatureName())
+		profile, ok := endpoint.GetProfileForFeature(request.GetFeatureName())
+		if !ok {
+			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Unsupported feature %v of pending request", request.GetFeatureName()), uniqueId)
+		}
 		confirmation, err := profile.ParseResponse(request.GetFeatureName(), arr[2], parseRawJsonConfirmation)
 		if err != nil {
-			return nil, ocpp.NewError(FormationViolation, err.Error(), uniqueId)
+			return nil, ocpp.NewError(endpoint.formatViolation(), err.Error(), uniqueId)
 		}
 		callResult := CallResult{
 			MessageTypeId: CALL_RESULT,
 			UniqueId:      uniqueId,
 			Payload:       confirmation,
 		}
-		err = Validate.Struct(callResult)
-		if err != nil {
-			return nil, errorFromValidation(err.(validator.ValidationErrors), uniqueId, request.GetFeatureName())
+		if field := endpoint.missingRequiredField(arr[2], confirmation, "CallResult.Payload"); field != "" {
+			return nil, ocpp.NewError(endpoint.occurrenceConstraintViolation(), fmt.Sprintf("Field %s required but not found for feature %s", field, request.GetFeatureName()), uniqueId)
+		}
+		if validationErr := endpoint.validateIncoming(callResult, clientID, uniqueId, request.GetFeatureName()); validationErr != nil {
+			return nil, validationErr
 		}
 		return &callResult, nil
 	} else if typeId == CALL_ERROR {
@@ -446,7 +564,7 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			return nil, nil
 		}
 		if len(arr) < 4 {
-			return nil, ocpp.NewError(FormationViolation, "Invalid Call Error message. Expected array length >= 4", uniqueId)
+			return nil, ocpp.NewError(endpoint.formatViolation(), "Invalid Call Error message. Expected array length >= 4", uniqueId)
 		}
 		var details interface{}
 		if len(arr) > 4 {
@@ -454,7 +572,7 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 		}
 		rawErrorCode, ok := arr[2].(string)
 		if !ok {
-			return nil, ocpp.NewError(FormationViolation, fmt.Sprintf("Invalid element %v at 2, expected rawErrorCode (string)", arr[2]), rawErrorCode)
+			return nil, ocpp.NewError(endpoint.formatViolation(), fmt.Sprintf("Invalid element %v at 2, expected rawErrorCode (string)", arr[2]), uniqueId)
 		}
 		errorCode := ocpp.ErrorCode(rawErrorCode)
 		errorDescription := ""
@@ -468,9 +586,13 @@ func (endpoint *Endpoint) ParseMessage(arr []interface{}, pendingRequestState Cl
 			ErrorDescription: errorDescription,
 			ErrorDetails:     details,
 		}
-		err := Validate.Struct(callError)
-		if err != nil {
-			return nil, errorFromValidation(err.(validator.ValidationErrors), uniqueId, "")
+		// The error code is not checked against the known codes: whatever the peer reports
+		// is delivered to the application, which is still waiting for an answer to its request.
+		if isValidationEnabled() {
+			err := Validate.StructExcept(callError, "ErrorCode")
+			if err != nil {
+				return nil, endpoint.errorFromValidation(err.(validator.ValidationErrors), uniqueId, "")
+			}
 		}
 		return &callError, nil
 	} else {
@@ -496,7 +618,7 @@ func (endpoint *Endpoint) CreateCall(request ocpp.Request) (*Call, error) {
 		Action:        action,
 		Payload:       request,
 	}
-	if validationEnabled {
+	if isValidationEnabled() {
 		err := Validate.Struct(call)
 		if err != nil {
 			return nil, err
@@ -519,7 +641,7 @@ func (endpoint *Endpoint) CreateCallResult(confirmation ocpp.Response, uniqueId 
 		UniqueId:      uniqueId,
 		Payload:       confirmation,
 	}
-	if validationEnabled {
+	if isValidationEnabled() {
 		err := Validate.Struct(callResult)
 		if err != nil {
 			return nil, err
@@ -537,7 +659,7 @@ func (endpoint *Endpoint) CreateCallError(uniqueId string, code ocpp.ErrorCode, 
 		ErrorDescription: description,
 		ErrorDetails:     details,
 	}
-	if validationEnabled {
+	if isValidationEnabled() {
 		err := Validate.Struct(callError)
 		if err != nil {
 			return nil, err

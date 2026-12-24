@@ -233,6 +233,7 @@ const (
 	UnitOfMeasureA                        UnitOfMeasure  = "A"
 	UnitOfMeasureV                        UnitOfMeasure  = "V"
 	UnitOfMeasureCelsius                  UnitOfMeasure  = "Celsius"
+	UnitOfMeasureCelcius                  UnitOfMeasure  = "Celcius"
 	UnitOfMeasureFahrenheit               UnitOfMeasure  = "Fahrenheit"
 	UnitOfMeasureK                        UnitOfMeasure  = "K"
 	UnitOfMeasurePercent                  UnitOfMeasure  = "Percent"
@@ -291,7 +292,7 @@ func isValidLocation(fl validator.FieldLevel) bool {
 func isValidUnitOfMeasure(fl validator.FieldLevel) bool {
 	unitOfMeasure := UnitOfMeasure(fl.Field().String())
 	switch unitOfMeasure {
-	case UnitOfMeasureA, UnitOfMeasureWh, UnitOfMeasureKWh, UnitOfMeasureVarh, UnitOfMeasureKvarh, UnitOfMeasureW, UnitOfMeasureKW, UnitOfMeasureVA, UnitOfMeasureKVA, UnitOfMeasureVar, UnitOfMeasureKvar, UnitOfMeasureV, UnitOfMeasureCelsius, UnitOfMeasureFahrenheit, UnitOfMeasureK, UnitOfMeasurePercent:
+	case UnitOfMeasureA, UnitOfMeasureWh, UnitOfMeasureKWh, UnitOfMeasureVarh, UnitOfMeasureKvarh, UnitOfMeasureW, UnitOfMeasureKW, UnitOfMeasureVA, UnitOfMeasureKVA, UnitOfMeasureVar, UnitOfMeasureKvar, UnitOfMeasureV, UnitOfMeasureCelsius, UnitOfMeasureCelcius, UnitOfMeasureFahrenheit, UnitOfMeasureK, UnitOfMeasurePercent:
 		return true
 	default:
 		return false
@@ -299,7 +300,7 @@ func isValidUnitOfMeasure(fl validator.FieldLevel) bool {
 }
 
 type SampledValue struct {
-	Value     string         `json:"value" validate:"required"`
+	Value     string         `json:"value"`
 	Context   ReadingContext `json:"context,omitempty" validate:"omitempty,readingContext16"`
 	Format    ValueFormat    `json:"format,omitempty" validate:"omitempty,valueFormat"`
 	Measurand Measurand      `json:"measurand,omitempty" validate:"omitempty,measurand16"`
@@ -310,7 +311,7 @@ type SampledValue struct {
 
 type MeterValue struct {
 	Timestamp    *DateTime      `json:"timestamp" validate:"required"`
-	SampledValue []SampledValue `json:"sampledValue" validate:"required,min=1,dive"`
+	SampledValue []SampledValue `json:"sampledValue" validate:"required,dive"`
 }
 
 // Initialize validator

@@ -32,7 +32,7 @@ func isValidDataTransferStatus(fl validator.FieldLevel) bool {
 
 // The field definition of the DataTransfer request payload sent by an endpoint to ther other endpoint.
 type DataTransferRequest struct {
-	VendorId  string      `json:"vendorId" validate:"required,max=255"`
+	VendorId  string      `json:"vendorId" validate:"max=255"`
 	MessageId string      `json:"messageId,omitempty" validate:"max=50"`
 	Data      interface{} `json:"data,omitempty"`
 }
@@ -40,7 +40,7 @@ type DataTransferRequest struct {
 // This field definition of the DataTransfer confirmation payload, sent by an endpoint in response to a DataTransferRequest, coming from the other endpoint.
 // In case the request was invalid, or couldn't be processed, an error will be sent instead.
 type DataTransferConfirmation struct {
-	Status DataTransferStatus `json:"status" validate:"required,dataTransferStatus"`
+	Status DataTransferStatus `json:"status" validate:"required,dataTransferStatus16"`
 	Data   interface{}        `json:"data,omitempty"`
 }
 
@@ -79,5 +79,5 @@ func NewDataTransferConfirmation(status DataTransferStatus) *DataTransferConfirm
 }
 
 func init() {
-	_ = types.Validate.RegisterValidation("dataTransferStatus", isValidDataTransferStatus)
+	_ = types.Validate.RegisterValidation("dataTransferStatus16", isValidDataTransferStatus)
 }

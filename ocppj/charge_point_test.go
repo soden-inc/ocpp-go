@@ -424,6 +424,57 @@ func (suite *OcppJTestSuite) TestChargePointCallErrorHandler() {
 	assert.Nil(t, err)
 }
 
+func (suite *OcppJTestSuite) TestChargePointErrorHandlerUnknownErrorCode() {
+	t := suite.T()
+	mockUniqueId := "5678"
+	mockRequest := newMockRequest("testValue")
+	var received []*ocpp.Error
+	suite.chargePoint.SetErrorHandler(func(err *ocpp.Error, details interface{}) {
+		received = append(received, err)
+	})
+	suite.mockClient.On("Write", mock.Anything).Return(nil)
+	suite.mockClient.On("Start", mock.AnythingOfType("string")).Return(nil)
+	err := suite.chargePoint.Start("someUrl")
+	require.NoError(t, err)
+	codes := []ocpp.ErrorCode{"OccurenceConstraintViolation", ocppj.FormatViolationV2, "VendorSpecificError", ""}
+	for _, code := range codes {
+		suite.chargePoint.RequestState.AddPendingRequest(mockUniqueId, mockRequest)
+		err = suite.mockClient.MessageHandler([]byte(fmt.Sprintf(`[4,"%v","%v","some description",{}]`, mockUniqueId, code)))
+		require.NoError(t, err)
+	}
+	require.Len(t, received, len(codes))
+	for i, code := range codes {
+		assert.Equal(t, code, received[i].Code)
+		assert.Equal(t, mockUniqueId, received[i].MessageId)
+	}
+	suite.mockClient.AssertNotCalled(t, "Write", mock.Anything)
+}
+
+func (suite *OcppJTestSuite) TestChargePointInvalidResponseNotAnswered() {
+	t := suite.T()
+	mockUniqueId := "5678"
+	mockRequest := newMockRequest("testValue")
+	suite.mockClient.On("Write", mock.Anything).Return(nil)
+	suite.mockClient.On("Start", mock.AnythingOfType("string")).Return(nil)
+	err := suite.chargePoint.Start("someUrl")
+	require.NoError(t, err)
+	for _, message := range []string{
+		// CALLRESULT failing validation (mockValue too short)
+		fmt.Sprintf(`[3,"%v",{"mockValue":"abc"}]`, mockUniqueId),
+		// CALLERROR without an error description
+		fmt.Sprintf(`[4,"%v","%v"]`, mockUniqueId, ocppj.GenericError),
+	} {
+		suite.chargePoint.RequestState.AddPendingRequest(mockUniqueId, mockRequest)
+		err = suite.mockClient.MessageHandler([]byte(message))
+		require.Error(t, err)
+		ocppErr, ok := err.(*ocpp.Error)
+		require.True(t, ok)
+		assert.Equal(t, mockUniqueId, ocppErr.MessageId)
+		// A CALLERROR is only ever a reply to a CALL
+		suite.mockClient.AssertNotCalled(t, "Write", mock.Anything)
+	}
+}
+
 // ----------------- Queue processing tests -----------------
 
 func (suite *OcppJTestSuite) TestClientEnqueueRequest() {

@@ -49,6 +49,18 @@ func (err *Error) Error() string {
 	return fmt.Sprintf("ocpp message (%s): %v - %v", err.MessageId, err.Code, err.Description)
 }
 
+// -------------------- Dialect --------------------
+
+// Dialect is the OCPP version an Endpoint speaks.
+// It selects the protocol-specific spelling of error codes on the wire.
+type Dialect int
+
+const (
+	_ Dialect = iota
+	V16
+	V2
+)
+
 // -------------------- Profile --------------------
 
 // Profile defines a specific set of features, grouped by functionality.

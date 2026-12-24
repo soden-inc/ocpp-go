@@ -35,7 +35,7 @@ func isValidReservationStatus(fl validator.FieldLevel) bool {
 type ReserveNowRequest struct {
 	ConnectorId   int             `json:"connectorId" validate:"gte=0"`
 	ExpiryDate    *types.DateTime `json:"expiryDate" validate:"required"`
-	IdTag         string          `json:"idTag" validate:"required,max=20"`
+	IdTag         string          `json:"idTag" validate:"max=20"`
 	ParentIdTag   string          `json:"parentIdTag,omitempty" validate:"max=20"`
 	ReservationId int             `json:"reservationId"`
 }

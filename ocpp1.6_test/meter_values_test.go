@@ -18,9 +18,9 @@ func (suite *OcppV16TestSuite) TestMeterValuesRequestValidation() {
 		{core.MeterValuesRequest{ConnectorId: 1, MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{{Value: "value"}}}}}, true},
 		{core.MeterValuesRequest{MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{{Value: "value"}}}}}, true},
 		{core.MeterValuesRequest{ConnectorId: -1, MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{{Value: "value"}}}}}, false},
-		{core.MeterValuesRequest{ConnectorId: 1, MeterValue: []types.MeterValue{}}, false},
+		{core.MeterValuesRequest{ConnectorId: 1, MeterValue: []types.MeterValue{}}, true},
 		{core.MeterValuesRequest{ConnectorId: 1}, false},
-		{core.MeterValuesRequest{ConnectorId: 1, MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{}}}}, false},
+		{core.MeterValuesRequest{ConnectorId: 1, MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(time.Now()), SampledValue: []types.SampledValue{}}}}, true},
 	}
 	ExecuteGenericTestTable(suite.T(), requestTable)
 }

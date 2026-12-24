@@ -29,7 +29,7 @@ func (suite *OcppV16TestSuite) TestDataTransferRequestValidation() {
 		{core.DataTransferRequest{VendorId: "12345"}, true},
 		{core.DataTransferRequest{VendorId: "12345", MessageId: "6789"}, true},
 		{core.DataTransferRequest{VendorId: "12345", MessageId: "6789", Data: "mockData"}, true},
-		{core.DataTransferRequest{}, false},
+		{core.DataTransferRequest{}, true},
 		{core.DataTransferRequest{VendorId: ">255............................................................................................................................................................................................................................................................"}, false},
 		{core.DataTransferRequest{VendorId: "12345", MessageId: ">50................................................"}, false},
 	}

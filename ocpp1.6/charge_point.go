@@ -298,7 +298,8 @@ func (cp *chargePoint) clearCallbacks(invokeCallback bool) {
 func (cp *chargePoint) sendResponse(confirmation ocpp.Response, err error, requestId string) {
 	if err != nil {
 		// Send error response
-		err = cp.client.SendError(requestId, ocppj.InternalError, err.Error(), nil)
+		code, description := handlerErrorResponse(err)
+		err = cp.client.SendError(requestId, code, description, nil)
 		if err != nil {
 			// Error while sending an error. Will attempt to send a default error instead
 			cp.client.HandleFailedResponseError(requestId, err, "")
@@ -329,8 +330,6 @@ func (cp *chargePoint) sendResponse(confirmation ocpp.Response, err error, reque
 }
 
 func (cp *chargePoint) Start(centralSystemUrl string) error {
-	// Overriding some protocol-specific values in the lower layers globally
-	ocppj.FormationViolation = ocppj.FormatViolationV16
 	// Start client
 	cp.stopC = make(chan struct{}, 1)
 	err := cp.client.Start(centralSystemUrl)

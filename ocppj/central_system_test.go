@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -508,6 +509,145 @@ func (suite *OcppJTestSuite) TestCentralSystemErrorHandler() {
 	channel := NewMockWebSocket(mockChargePointId)
 	err := suite.mockServer.MessageHandler(channel, []byte(mockError))
 	assert.Nil(t, err)
+}
+
+func (suite *OcppJTestSuite) TestCentralSystemErrorHandlerUnknownErrorCode() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	mockUniqueId := "5678"
+	mockRequest := newMockRequest("testValue")
+	var received []*ocpp.Error
+	suite.centralSystem.SetErrorHandler(func(chargePoint ws.Channel, err *ocpp.Error, details interface{}) {
+		received = append(received, err)
+	})
+	var mutex sync.Mutex
+	var callErrors []string
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		// Queued requests may be sent by the dispatcher; only CALLERRORs are of interest
+		if data := string(args.Get(1).([]byte)); strings.HasPrefix(data, "[4,") {
+			mutex.Lock()
+			callErrors = append(callErrors, data)
+			mutex.Unlock()
+		}
+	})
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	codes := []ocpp.ErrorCode{"OccurenceConstraintViolation", ocppj.FormatViolationV2, "VendorSpecificError", ""}
+	for _, code := range codes {
+		addMockPendingRequest(suite, mockRequest, mockUniqueId, mockChargePointId)
+		err := suite.mockServer.MessageHandler(channel, []byte(fmt.Sprintf(`[4,"%v","%v","some description",{}]`, mockUniqueId, code)))
+		require.NoError(t, err)
+	}
+	require.Len(t, received, len(codes))
+	for i, code := range codes {
+		assert.Equal(t, code, received[i].Code)
+		assert.Equal(t, "some description", received[i].Description)
+		assert.Equal(t, mockUniqueId, received[i].MessageId)
+	}
+	mutex.Lock()
+	assert.Empty(t, callErrors)
+	mutex.Unlock()
+}
+
+func (suite *OcppJTestSuite) TestCentralSystemUnknownMessages() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	var written []string
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		written = append(written, string(args.Get(1).([]byte)))
+	})
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	// Unknown action: answered with NotImplemented
+	err := suite.mockServer.MessageHandler(channel, []byte(`[2,"1234","SomeUnknownAction",{}]`))
+	require.Error(t, err)
+	require.Len(t, written, 1)
+	assert.Equal(t, `[4,"1234","NotImplemented","Unsupported feature SomeUnknownAction",{}]`, written[0])
+	// Unknown message type: ignored
+	err = suite.mockServer.MessageHandler(channel, []byte(`[5,"1235","SomeAction",{}]`))
+	require.Error(t, err)
+	assert.Equal(t, ocppj.MessageTypeNotSupported, err.(*ocpp.Error).Code)
+	assert.Len(t, written, 1)
+}
+
+func (suite *OcppJTestSuite) TestCentralSystemLenientLengthValidation() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	var requests []string
+	suite.centralSystem.SetRequestHandler(func(client ws.Channel, request ocpp.Request, requestId string, action string) {
+		requests = append(requests, requestId)
+	})
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil)
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	tooLong := fmt.Sprintf(`[2,"1234","%v",{"mockValue":"12345678901"}]`, MockFeatureName)
+	// Strict by default
+	err := suite.mockServer.MessageHandler(channel, []byte(tooLong))
+	require.Error(t, err)
+	assert.Equal(t, ocppj.PropertyConstraintViolation, err.(*ocpp.Error).Code)
+	assert.Empty(t, requests)
+	// Lenient: accepted and reported
+	var violations []ocppj.LengthViolation
+	ocppj.SetLenientLengthValidation(true, func(violation ocppj.LengthViolation) {
+		violations = append(violations, violation)
+	})
+	defer ocppj.SetLenientLengthValidation(false, nil)
+	err = suite.mockServer.MessageHandler(channel, []byte(tooLong))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1234"}, requests)
+	require.Len(t, violations, 1)
+	assert.Equal(t, ocppj.LengthViolation{ClientID: mockChargePointId, MessageID: "1234", Feature: MockFeatureName, Field: "Call.Payload.MockValue", MaxLength: 10, Length: 11}, violations[0])
+	// Other violations are still rejected
+	mockRequest := newMockRequest("testValue")
+	addMockPendingRequest(suite, mockRequest, "5678", mockChargePointId)
+	err = suite.mockServer.MessageHandler(channel, []byte(`[3,"5678",{"mockValue":"abc"}]`))
+	require.Error(t, err)
+	assert.Equal(t, ocppj.PropertyConstraintViolation, err.(*ocpp.Error).Code)
+	assert.Len(t, violations, 1)
+}
+
+func (suite *OcppJTestSuite) TestCentralSystemInvalidResponseNotAnswered() {
+	t := suite.T()
+	mockChargePointId := "1234"
+	mockUniqueId := "5678"
+	mockRequest := newMockRequest("testValue")
+	var mutex sync.Mutex
+	var callErrors []string
+	suite.mockServer.On("Write", mock.AnythingOfType("string"), mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		// Queued requests may be sent by the dispatcher; only CALLERRORs are of interest
+		if data := string(args.Get(1).([]byte)); strings.HasPrefix(data, "[4,") {
+			mutex.Lock()
+			callErrors = append(callErrors, data)
+			mutex.Unlock()
+		}
+	})
+	suite.mockServer.On("Start", mock.AnythingOfType("int"), mock.AnythingOfType("string")).Return(nil)
+	suite.centralSystem.Start(8887, "somePath")
+	suite.serverDispatcher.CreateClient(mockChargePointId)
+	channel := NewMockWebSocket(mockChargePointId)
+	for _, message := range []string{
+		// CALLRESULT failing validation (mockValue too short)
+		fmt.Sprintf(`[3,"%v",{"mockValue":"abc"}]`, mockUniqueId),
+		// CALLERROR without an error description
+		fmt.Sprintf(`[4,"%v","%v"]`, mockUniqueId, ocppj.GenericError),
+	} {
+		addMockPendingRequest(suite, mockRequest, mockUniqueId, mockChargePointId)
+		err := suite.mockServer.MessageHandler(channel, []byte(message))
+		require.Error(t, err)
+		ocppErr, ok := err.(*ocpp.Error)
+		require.True(t, ok)
+		assert.Equal(t, mockUniqueId, ocppErr.MessageId)
+		// A CALLERROR is only ever a reply to a CALL
+		mutex.Lock()
+		assert.Empty(t, callErrors)
+		mutex.Unlock()
+	}
 }
 
 func addMockPendingRequest(suite *OcppJTestSuite, mockRequest ocpp.Request, mockUniqueID string, mockChargePointID string) {

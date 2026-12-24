@@ -238,7 +238,7 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 	log.Debugf("received JSON message from %s: %s", wsChannel.ID(), string(data))
 	// Get pending requests for client
 	pending := s.RequestState.GetClientState(wsChannel.ID())
-	message, err := s.ParseMessage(parsedJson, pending)
+	message, err := s.parseMessage(parsedJson, pending, wsChannel.ID())
 	if err != nil {
 		ocppErr := err.(*ocpp.Error)
 		messageID := ocppErr.MessageId
@@ -252,8 +252,9 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 			}
 		}
 		err = ocppErr
-		// Send error to other endpoint if a message ID is available
-		if ocppErr.MessageId != "" {
+		// Send error to other endpoint if a message ID is available.
+		// A CALLERROR is only ever a reply to a CALL: responses and messages of unknown type are never answered.
+		if ocppErr.MessageId != "" && isCallMessage(parsedJson) {
 			err2 := s.SendError(wsChannel.ID(), ocppErr.MessageId, ocppErr.Code, ocppErr.Description, nil)
 			if err2 != nil {
 				return err2
@@ -304,13 +305,16 @@ func (s *Server) HandleFailedResponseError(clientID string, requestID string, er
 	case validator.ValidationErrors:
 		// Validation error
 		validationErr := err.(validator.ValidationErrors)
-		responseErr = errorFromValidation(validationErr, requestID, featureName)
+		responseErr = s.errorFromValidation(validationErr, requestID, featureName)
 	case *ocpp.Error:
 		// Internal OCPP error
 		responseErr = err.(*ocpp.Error)
 	case error:
 		// Unknown error
 		responseErr = ocpp.NewError(GenericError, err.Error(), requestID)
+	default:
+		// No error given: the response could not be sent for an unknown reason
+		responseErr = ocpp.NewError(GenericError, "failed to send response", requestID)
 	}
 	// Send an OCPP error to the target, since no regular response could be sent
 	_ = s.SendError(clientID, requestID, responseErr.Code, responseErr.Description, nil)

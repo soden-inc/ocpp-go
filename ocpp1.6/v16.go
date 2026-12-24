@@ -3,6 +3,7 @@ package ocpp16
 
 import (
 	"crypto/tls"
+	"errors"
 	"net"
 
 	"github.com/lorenzodonini/ocpp-go/internal/callbackqueue"
@@ -145,6 +146,7 @@ func NewChargePoint(id string, endpoint *ocppj.Client, client ws.WsClient) Charg
 		dispatcher := ocppj.NewDefaultClientDispatcher(ocppj.NewFIFOClientQueue(0))
 		endpoint = ocppj.NewClient(id, client, dispatcher, nil, core.Profile, localauth.Profile, firmware.Profile, reservation.Profile, remotetrigger.Profile, smartcharging.Profile)
 	}
+	endpoint.SetDialect(ocpp.V16)
 	// Callback invoked by dispatcher, whenever a queued request is canceled, due to timeout.
 	endpoint.SetOnRequestCanceled(cp.onRequestTimeout)
 	cp.client = endpoint
@@ -276,6 +278,7 @@ func NewCentralSystem(endpoint *ocppj.Server, server ws.WsServer) CentralSystem 
 	if endpoint == nil {
 		endpoint = ocppj.NewServer(server, nil, nil, core.Profile, localauth.Profile, firmware.Profile, reservation.Profile, remotetrigger.Profile, smartcharging.Profile)
 	}
+	endpoint.SetDialect(ocpp.V16)
 	cs := newCentralSystem(endpoint)
 	cs.server.SetRequestHandler(func(client ws.Channel, request ocpp.Request, requestId string, action string) {
 		cs.handleIncomingRequest(client, request, requestId, action)
@@ -290,4 +293,18 @@ func NewCentralSystem(endpoint *ocppj.Server, server ws.WsServer) CentralSystem 
 		cs.handleCanceledRequest(clientID, request, err)
 	})
 	return &cs
+}
+
+// handlerErrorDescription is the description of the CallError sent when a handler fails with an error that is
+// not an *ocpp.Error. The text of such errors is internal to the application and is not sent to the other endpoint.
+const handlerErrorDescription = "internal error while handling the request"
+
+// handlerErrorResponse returns the error code and description to report to the other endpoint for an error returned
+// by a request handler. A handler that wants to send a specific code and description returns an *ocpp.Error.
+func handlerErrorResponse(err error) (ocpp.ErrorCode, string) {
+	var ocppErr *ocpp.Error
+	if errors.As(err, &ocppErr) {
+		return ocppErr.Code, ocppErr.Description
+	}
+	return ocppj.InternalError, handlerErrorDescription
 }

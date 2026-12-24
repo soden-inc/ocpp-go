@@ -404,8 +404,6 @@ func (cs *centralSystem) SendRequestAsync(clientId string, request ocpp.Request,
 }
 
 func (cs *centralSystem) Start(listenPort int, listenPath string) {
-	// Overriding some protocol-specific values in the lower layers globally
-	ocppj.FormationViolation = ocppj.FormatViolationV16
 	// Start server
 	cs.server.Start(listenPort, listenPath)
 }
@@ -413,7 +411,8 @@ func (cs *centralSystem) Start(listenPort int, listenPath string) {
 func (cs *centralSystem) sendResponse(chargePointId string, confirmation ocpp.Response, err error, requestId string) {
 	if err != nil {
 		// Send error response
-		err = cs.server.SendError(chargePointId, requestId, ocppj.InternalError, err.Error(), nil)
+		code, description := handlerErrorResponse(err)
+		err = cs.server.SendError(chargePointId, requestId, code, description, nil)
 		if err != nil {
 			// Error while sending an error. Will attempt to send a default error instead
 			cs.server.HandleFailedResponseError(chargePointId, requestId, err, "")

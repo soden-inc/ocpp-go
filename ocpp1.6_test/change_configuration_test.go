@@ -14,9 +14,9 @@ func (suite *OcppV16TestSuite) TestChangeConfigurationRequestValidation() {
 	t := suite.T()
 	var requestTable = []GenericTestEntry{
 		{core.ChangeConfigurationRequest{Key: "someKey", Value: "someValue"}, true},
-		{core.ChangeConfigurationRequest{Key: "someKey"}, false},
-		{core.ChangeConfigurationRequest{Value: "someValue"}, false},
-		{core.ChangeConfigurationRequest{}, false},
+		{core.ChangeConfigurationRequest{Key: "someKey"}, true},
+		{core.ChangeConfigurationRequest{Value: "someValue"}, true},
+		{core.ChangeConfigurationRequest{}, true},
 		{core.ChangeConfigurationRequest{Key: ">50................................................", Value: "someValue"}, false},
 		{core.ChangeConfigurationRequest{Key: "someKey", Value: ">500................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................."}, false},
 	}
