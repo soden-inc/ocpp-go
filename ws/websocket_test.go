@@ -1133,7 +1133,7 @@ func TestServerErrors(t *testing.T) {
 	err = wsServer.Write("fakeId", []byte("dummy response"))
 	require.Error(t, err)
 	// Send unexpected close message and wait for error to be thrown
-	err = wsClient.webSocket.connection.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseUnsupportedData, ""))
+	err = wsClient.webSocket.connection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseUnsupportedData, ""), time.Now().Add(time.Second))
 	assert.NoError(t, err)
 	<-triggerC
 	// Stop and wait for errors channel cleanup
@@ -1190,7 +1190,7 @@ func TestClientErrors(t *testing.T) {
 	// Send unexpected close message and wait for error to be thrown
 	conn := wsServer.connections[path.Base(testPath)]
 	require.NotNil(t, conn)
-	err = conn.connection.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseUnsupportedData, ""))
+	err = conn.connection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseUnsupportedData, ""), time.Now().Add(time.Second))
 	assert.NoError(t, err)
 	r = <-triggerC
 	require.True(t, r)

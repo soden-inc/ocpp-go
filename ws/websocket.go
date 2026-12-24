@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -68,13 +69,23 @@ type ServerTimeoutConfig struct {
 	// MaxMessageSize is the maximum size in bytes of a message read from a client.
 	// A larger message closes the connection. Zero or a negative value disables the limit.
 	MaxMessageSize int64
+	// HandshakeTimeout is the time a client may take to send the headers of its HTTP
+	// upgrade request (http.Server.ReadHeaderTimeout). It bounds how long a connection
+	// that never completes its request is held open; established websocket connections
+	// are not affected. Zero or a negative value disables the limit.
+	HandshakeTimeout time.Duration
 }
 
 // NewServerTimeoutConfig creates a default timeout configuration for a websocket endpoint.
 //
 // You may change fields arbitrarily and pass the struct to a SetTimeoutConfig method.
 func NewServerTimeoutConfig() ServerTimeoutConfig {
-	return ServerTimeoutConfig{WriteWait: defaultWriteWait, PingWait: defaultPingWait, MaxMessageSize: defaultServerMaxMessageSize}
+	return ServerTimeoutConfig{
+		WriteWait:        defaultWriteWait,
+		PingWait:         defaultPingWait,
+		MaxMessageSize:   defaultServerMaxMessageSize,
+		HandshakeTimeout: defaultHandshakeTimeout,
+	}
 }
 
 // Config contains optional configuration parameters for a websocket client.
@@ -213,6 +224,9 @@ type WsServer interface {
 	StopConnection(id string, closeError websocket.CloseError) error
 	// Errors returns a channel for error messages. If it doesn't exist it es created.
 	// The channel is closed by the server when stopped.
+	//
+	// Errors are reported without blocking: if the channel's buffer is full, the error is
+	// dropped (it is still logged), so a slow or absent reader never stalls a connection.
 	Errors() <-chan error
 	// Sets a callback function for all incoming messages.
 	// The callbacks accept a Channel and the received data.
@@ -273,9 +287,23 @@ type Server struct {
 	timeoutConfig       ServerTimeoutConfig
 	upgrader            websocket.Upgrader
 	errC                chan error
+	errMutex            sync.Mutex
 	connMutex           sync.RWMutex
 	addr                *net.TCPAddr
 	httpHandler         *mux.Router
+	// stopped is set by Stop, so that a handshake still in progress cannot
+	// register a connection that would outlive it. Guarded by connMutex.
+	stopped bool
+	// httpServerStarted records that Start configured httpServer (whether or
+	// not its listen succeeded); httpServerStopped that Stop then shut it
+	// down, so the next Start needs a fresh one (an http.Server cannot be
+	// started again after Shutdown). Guarded by connMutex.
+	httpServerStarted bool
+	httpServerStopped bool
+	// wsPaths holds the listen paths already routed to the websocket handler,
+	// so that a restart does not add the same route again. Guarded by
+	// connMutex.
+	wsPaths map[string]bool
 }
 
 // Creates a new simple websocket server (the websockets are not secured).
@@ -355,21 +383,37 @@ func (server *Server) SetCheckOriginHandler(handler func(r *http.Request) bool) 
 	server.upgrader.CheckOrigin = handler
 }
 
+// Capacity of the channel returned by Errors.
+const errorChannelSize = 32
+
+// error reports err on the error channel, if one was requested. The send never
+// blocks: it is made from connection pumps and HTTP handlers, which must keep
+// running when nobody reads the channel. errMutex orders the send against the
+// close in Stop.
 func (server *Server) error(err error) {
 	log.Error(err)
+	server.errMutex.Lock()
+	defer server.errMutex.Unlock()
 	if server.errC != nil {
-		server.errC <- err
+		select {
+		case server.errC <- err:
+		default:
+		}
 	}
 }
 
 func (server *Server) Errors() <-chan error {
+	server.errMutex.Lock()
+	defer server.errMutex.Unlock()
 	if server.errC == nil {
-		server.errC = make(chan error, 1)
+		server.errC = make(chan error, errorChannelSize)
 	}
 	return server.errC
 }
 
 func (server *Server) Addr() *net.TCPAddr {
+	server.connMutex.RLock()
+	defer server.connMutex.RUnlock()
 	return server.addr
 }
 
@@ -379,18 +423,48 @@ func (server *Server) AddHttpHandler(listenPath string, handler func(w http.Resp
 
 func (server *Server) Start(port int, listenPath string) {
 
-	server.connections = make(map[string]*WebSocket)
-	if server.httpServer == nil {
-		server.httpServer = &http.Server{}
+	server.connMutex.Lock()
+	if server.httpServer == nil || server.httpServerStopped {
+		// A previous Start/Stop cycle shut the old http.Server down for good.
+		var tlsConfig *tls.Config
+		if server.httpServer != nil {
+			tlsConfig = server.httpServer.TLSConfig
+		}
+		server.httpServer = &http.Server{TLSConfig: tlsConfig}
+		server.httpServerStarted = false
+		server.httpServerStopped = false
 	}
-
 	addr := fmt.Sprintf(":%v", port)
-	server.httpServer.Addr = addr
-
-	server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
-		server.wsHandler(w, r)
-	})
-	server.httpServer.Handler = server.httpHandler
+	// The http.Server is configured once, completely and before any listen,
+	// so that a Start that fails to listen, a retried Start or a concurrent
+	// Start all serve with the same configuration and the shutdown hook. A
+	// further Start while the server runs only fails to listen below; it must
+	// not reconfigure the running http.Server or drop its connections.
+	if !server.httpServerStarted {
+		server.connections = make(map[string]*WebSocket)
+		server.stopped = false
+		httpServer := server.httpServer
+		httpServer.Addr = addr
+		if server.timeoutConfig.HandshakeTimeout > 0 {
+			httpServer.ReadHeaderTimeout = server.timeoutConfig.HandshakeTimeout
+		} else {
+			httpServer.ReadHeaderTimeout = 0
+		}
+		if server.wsPaths == nil {
+			server.wsPaths = map[string]bool{}
+		}
+		if !server.wsPaths[listenPath] {
+			server.wsPaths[listenPath] = true
+			server.AddHttpHandler(listenPath, func(w http.ResponseWriter, r *http.Request) {
+				server.wsHandler(w, r)
+			})
+		}
+		httpServer.Handler = server.httpHandler
+		httpServer.RegisterOnShutdown(server.stopConnections)
+		server.httpServerStarted = true
+	}
+	httpServer := server.httpServer
+	server.connMutex.Unlock()
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -398,16 +472,17 @@ func (server *Server) Start(port int, listenPath string) {
 		return
 	}
 
+	server.connMutex.Lock()
 	server.addr = ln.Addr().(*net.TCPAddr)
+	server.connMutex.Unlock()
 
 	defer ln.Close()
 
 	log.Infof("listening on tcp network %v", addr)
-	server.httpServer.RegisterOnShutdown(server.stopConnections)
 	if server.tlsCertificatePath != "" && server.tlsCertificateKey != "" {
-		err = server.httpServer.ServeTLS(ln, server.tlsCertificatePath, server.tlsCertificateKey)
+		err = httpServer.ServeTLS(ln, server.tlsCertificatePath, server.tlsCertificateKey)
 	} else {
-		err = server.httpServer.Serve(ln)
+		err = httpServer.Serve(ln)
 	}
 
 	if err != http.ErrServerClosed {
@@ -417,15 +492,24 @@ func (server *Server) Start(port int, listenPath string) {
 
 func (server *Server) Stop() {
 	log.Info("stopping websocket server")
-	err := server.httpServer.Shutdown(context.TODO())
+	server.connMutex.Lock()
+	server.stopped = true
+	if server.httpServerStarted {
+		server.httpServerStopped = true
+	}
+	httpServer := server.httpServer
+	server.connMutex.Unlock()
+	err := httpServer.Shutdown(context.TODO())
 	if err != nil {
 		server.error(fmt.Errorf("shutdown failed: %w", err))
 	}
 
+	server.errMutex.Lock()
 	if server.errC != nil {
 		close(server.errC)
 		server.errC = nil
 	}
+	server.errMutex.Unlock()
 }
 
 func (server *Server) StopConnection(id string, closeError websocket.CloseError) error {
@@ -585,6 +669,17 @@ out:
 	// fleet-wide reconnect burst into a permanent lockout (central-system
 	// production incident, 2026-07-28).
 	server.connMutex.Lock()
+	if server.stopped {
+		// Stop already closed the registered connections; this handshake
+		// completed too late and must not leave a live connection behind.
+		server.connMutex.Unlock()
+		log.Infof("server is stopping, closing new connection for %s", id)
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server is shutting down"),
+			time.Now().Add(server.timeoutConfig.WriteWait))
+		_ = conn.Close()
+		return
+	}
 	oldWs, exists := server.connections[id]
 	server.connections[ws.id] = &ws
 	server.connMutex.Unlock()
@@ -650,15 +745,43 @@ func (server *Server) readPump(ws *WebSocket) {
 		}
 
 		if server.messageHandler != nil {
-			var channel Channel = ws
-			err = server.messageHandler(channel, message)
-			if err != nil {
+			panicked, err := server.handleMessage(ws, message)
+			if panicked {
+				// The handler's state for this connection is unknown: close
+				// only this connection and stop reading from it.
 				server.error(fmt.Errorf("handling failed for %s: %w", ws.ID(), err))
-				continue
+				ws.sendMutex.Lock()
+				if !ws.closed {
+					select {
+					case ws.closeC <- websocket.CloseError{Code: websocket.CloseInternalServerErr, Text: "internal error"}:
+					default:
+					}
+				}
+				ws.sendMutex.Unlock()
+				return
+			}
+			if err != nil {
+				// The message was received, so the peer is alive: report the
+				// error and still extend the read deadline below.
+				server.error(fmt.Errorf("handling failed for %s: %w", ws.ID(), err))
 			}
 		}
 		_ = conn.SetReadDeadline(server.getReadTimeout())
 	}
+}
+
+// handleMessage invokes the message handler. A panic in the handler is
+// recovered and returned as an error, so that it affects only the connection
+// whose message was being handled rather than the whole process.
+func (server *Server) handleMessage(ws *WebSocket, message []byte) (panicked bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("message handler panicked for %s: %v\n%s", ws.ID(), r, debug.Stack())
+			err = fmt.Errorf("message handler panicked: %v", r)
+			panicked = true
+		}
+	}()
+	return false, server.messageHandler(ws, message)
 }
 
 func (server *Server) writePump(ws *WebSocket) {
