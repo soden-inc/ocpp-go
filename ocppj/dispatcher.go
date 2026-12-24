@@ -390,30 +390,64 @@ type ServerDispatcher interface {
 // Access to pending requests is thread-safe.
 type DefaultServerDispatcher struct {
 	queueMap            ServerQueueMap
-	requestChannel      chan string
-	deletedChannel      chan string
-	readyForDispatch    chan string
+	requestChannel      chan dispatchEvent
+	deletedChannel      chan dispatchEvent
+	readyForDispatch    chan dispatchEvent
 	pendingRequestState ServerState
 	timeout             time.Duration
-	timerC              chan string
+	timerC              chan dispatchEvent
 	running             bool
 	stoppedC            chan struct{}
 	onRequestCancel     CanceledRequestHandler
 	network             ws.WsServer
 	mutex               sync.RWMutex
+	// queueMutex guards the membership of queueMap together with generations, and
+	// makes "is this request at the front of the queue? then take it off" one step.
+	queueMutex sync.Mutex
+	// generations tells apart the successive connections of one client ID: every
+	// queue created by CreateClient gets a new number, and DeleteClient drops it.
+	generations   map[string]uint64
+	generationSeq uint64
+	// run identifies the current run, from one Start to the following Stop. A pump only
+	// dispatches from the queues of its own run, in case it gets to an event after the
+	// dispatcher has been stopped and started again.
+	run uint64
+	// lifecycleMutex serializes Start and Stop.
+	lifecycleMutex sync.Mutex
 }
 
 // Handler function to be invoked when a request gets canceled (either due to timeout or to other external factors).
 type CanceledRequestHandler func(clientID string, requestID string, request ocpp.Request, err *ocpp.Error)
 
-// Utility struct for passing a client context around and cancel pending requests.
-type clientTimeoutContext struct {
-	ctx    context.Context
-	cancel func()
+// dispatchEvent tells messagePump to look at a client. Events reach the pump
+// asynchronously and possibly late, so the ones that report the end of a request say
+// which request they are about; see messagePump.
+type dispatchEvent struct {
+	clientID string
+	// For a completion: the request that was completed, and the generation of the
+	// queue it was taken from.
+	requestID  string
+	generation uint64
+	// For a timeout: the dispatch the timer was started for.
+	seq uint64
 }
 
-func (c clientTimeoutContext) isActive() bool {
-	return c.cancel != nil
+// inFlightRequest is the request messagePump has written to a client and is waiting
+// on: which request, of which generation of the client's queue, written by which
+// dispatch, and how to stop its timer.
+type inFlightRequest struct {
+	queue      RequestQueue
+	generation uint64
+	requestID  string
+	seq        uint64
+	ctx        context.Context
+	cancel     context.CancelFunc
+}
+
+func (r inFlightRequest) stopTimer() {
+	if r.cancel != nil {
+		r.cancel()
+	}
 }
 
 // NewDefaultServerDispatcher creates a new DefaultServerDispatcher struct.
@@ -421,28 +455,43 @@ func NewDefaultServerDispatcher(queueMap ServerQueueMap) *DefaultServerDispatche
 	d := &DefaultServerDispatcher{
 		queueMap:         queueMap,
 		requestChannel:   nil,
-		readyForDispatch: make(chan string, 1),
+		readyForDispatch: make(chan dispatchEvent, 1),
 		timeout:          defaultMessageTimeout,
+		generations:      map[string]uint64{},
 	}
 	d.pendingRequestState = NewServerState(&d.mutex)
 	return d
 }
 
+// Start starts the dispatcher. Calling Start on a running dispatcher has no effect.
 func (d *DefaultServerDispatcher) Start() {
+	d.lifecycleMutex.Lock()
+	defer d.lifecycleMutex.Unlock()
 	// The channels are re-created on every start, so the pump and the timeout goroutines
 	// of this run get their own copies and never look at the next run's fields.
 	d.mutex.Lock()
-	requestC := make(chan string, 20)
-	deletedC := make(chan string, 20)
-	timerC := make(chan string, 10)
+	if d.running {
+		// A second pump would never be stopped: Stop only closes the latest run's channel.
+		d.mutex.Unlock()
+		return
+	}
+	requestC := make(chan dispatchEvent, 20)
+	deletedC := make(chan dispatchEvent, 20)
+	timerC := make(chan dispatchEvent, 10)
+	readyC := make(chan dispatchEvent, 20)
 	stoppedC := make(chan struct{}, 1)
 	d.requestChannel = requestC
 	d.deletedChannel = deletedC
 	d.timerC = timerC
+	d.readyForDispatch = readyC
 	d.stoppedC = stoppedC
 	d.running = true
 	d.mutex.Unlock()
-	go d.messagePump(requestC, deletedC, timerC, stoppedC)
+	d.queueMutex.Lock()
+	d.run++
+	run := d.run
+	d.queueMutex.Unlock()
+	go d.messagePump(run, requestC, deletedC, timerC, readyC, stoppedC)
 }
 
 func (d *DefaultServerDispatcher) IsRunning() bool {
@@ -451,14 +500,28 @@ func (d *DefaultServerDispatcher) IsRunning() bool {
 	return d.running
 }
 
+// Stop stops the dispatcher, empties all queues and clears all pending requests.
+//
+// The state is cleared here rather than by the pump when it notices the stop: the pump
+// may only get to it after a following Start, and would then wipe the new run's queues.
 func (d *DefaultServerDispatcher) Stop() {
+	d.lifecycleMutex.Lock()
+	defer d.lifecycleMutex.Unlock()
 	d.mutex.Lock()
-	defer d.mutex.Unlock()
 	if !d.running {
+		d.mutex.Unlock()
 		return
 	}
 	d.running = false
 	close(d.stoppedC)
+	d.mutex.Unlock()
+	d.queueMutex.Lock()
+	d.run++
+	d.queueMap.Init()
+	d.generations = map[string]uint64{}
+	d.queueMutex.Unlock()
+	// The default state shares d.mutex, so this must run without holding it.
+	d.pendingRequestState.ClearAllPendingRequests()
 }
 
 func (d *DefaultServerDispatcher) SetTimeout(timeout time.Duration) {
@@ -467,21 +530,53 @@ func (d *DefaultServerDispatcher) SetTimeout(timeout time.Duration) {
 
 func (d *DefaultServerDispatcher) CreateClient(clientID string) {
 	if d.IsRunning() {
+		d.queueMutex.Lock()
+		if _, ok := d.queueMap.Get(clientID); !ok {
+			d.generationSeq++
+			if d.generations == nil {
+				d.generations = map[string]uint64{}
+			}
+			d.generations[clientID] = d.generationSeq
+		}
 		_ = d.queueMap.GetOrCreate(clientID)
+		d.queueMutex.Unlock()
 	}
 }
 
 func (d *DefaultServerDispatcher) DeleteClient(clientID string) {
+	d.queueMutex.Lock()
 	d.queueMap.Remove(clientID)
+	delete(d.generations, clientID)
+	d.queueMutex.Unlock()
 	d.mutex.RLock()
 	running, deletedC, stoppedC := d.running, d.deletedChannel, d.stoppedC
 	d.mutex.RUnlock()
 	if running {
-		// Announced on its own channel: by the time the pump gets here the same client
-		// ID may have been created again by a reconnecting charge point, and a deletion
-		// is then indistinguishable from a new request on the shared request channel.
-		signalClient(deletedC, stoppedC, clientID)
+		// Announced on its own channel, so a burst of new requests cannot hold it back.
+		// The pump recognizes a request in flight on the removed queue by its generation,
+		// whenever it gets to this client next.
+		signalClient(deletedC, stoppedC, dispatchEvent{clientID: clientID})
 	}
+}
+
+// clientQueue returns the current queue of a client together with its generation.
+func (d *DefaultServerDispatcher) clientQueue(clientID string) (RequestQueue, uint64, bool) {
+	d.queueMutex.Lock()
+	defer d.queueMutex.Unlock()
+	q, ok := d.queueMap.Get(clientID)
+	return q, d.generations[clientID], ok
+}
+
+// runQueue is clientQueue for the pump of the given run: once that run has ended, the
+// queues belong to the next run and the pump must leave them alone.
+func (d *DefaultServerDispatcher) runQueue(run uint64, clientID string) (RequestQueue, uint64, bool) {
+	d.queueMutex.Lock()
+	defer d.queueMutex.Unlock()
+	if d.run != run {
+		return nil, 0, false
+	}
+	q, ok := d.queueMap.Get(clientID)
+	return q, d.generations[clientID], ok
 }
 
 func (d *DefaultServerDispatcher) SetNetworkServer(server ws.WsServer) {
@@ -515,199 +610,208 @@ func (d *DefaultServerDispatcher) SendRequest(clientID string, req RequestBundle
 	}
 	// The pump may run a request-canceled callback that sends a request itself, so this
 	// must not wait for the pump.
-	signalClient(requestC, stoppedC, clientID)
+	signalClient(requestC, stoppedC, dispatchEvent{clientID: clientID})
 	return nil
 }
 
-// signalClient tells messagePump about clientID on ch without ever blocking the caller.
+// signalClient tells messagePump about an event on ch without ever blocking the caller.
 //
 // messagePump is the only reader of these channels, and it runs user callbacks
 // (request canceled) and takes the dispatcher's lock, so a caller waiting for room in
 // the buffer can wedge it against its own signal. When the buffer is busy, a sender
 // goroutine waits on the pump's behalf instead and gives up once the dispatcher stops.
-func signalClient(ch chan string, stoppedC chan struct{}, clientID string) {
+// Such an event can reach the pump after newer ones; messagePump copes with that.
+func signalClient(ch chan dispatchEvent, stoppedC chan struct{}, ev dispatchEvent) {
 	select {
-	case ch <- clientID:
+	case ch <- ev:
 	default:
 		go func() {
 			select {
-			case ch <- clientID:
+			case ch <- ev:
 			case <-stoppedC:
 			}
 		}()
 	}
 }
 
-// requestPump processes new outgoing requests for each client and makes sure they are processed sequentially.
-// This method is executed by a dedicated coroutine as soon as the server is started and runs indefinitely.
-func (d *DefaultServerDispatcher) messagePump(requestC, deletedC, timerC chan string, stoppedC chan struct{}) {
-	var clientID string
-	var ok bool
-	var rdy bool
-	var clientCtx clientTimeoutContext
-	var clientQueue RequestQueue
-	clientContextMap := map[string]clientTimeoutContext{} // Empty at the beginning
-	// Dispatcher Loop
+// messagePump processes new outgoing requests for each client and makes sure they are
+// processed sequentially. It runs on a dedicated goroutine from Start until Stop.
+//
+// The pump keeps, per client, the one request it has written and is waiting on
+// (inFlightRequest). Everything else reaches it as events on channels: new requests,
+// deletions, completions (readyForDispatch) and timeouts. Events are delivered
+// asynchronously, in no particular order across channels and sometimes late (a busy
+// buffer hands them to a goroutine), so by the time the pump reads one, the request it
+// was raised for may be gone and the client may have reconnected. Therefore:
+//
+//   - A timeout carries the sequence number of the dispatch that started its timer and
+//     only acts if that dispatch is still in flight. A late one is dropped instead of
+//     cancelling whatever request was sent next.
+//   - A completion carries the request ID and the queue generation it was taken from,
+//     and only clears the in-flight request if both match.
+//   - Every connection of a client ID gets a queue with a new generation (CreateClient).
+//     A request in flight on an older generation belongs to a connection that is gone:
+//     it no longer holds back the client, whichever event the pump learns that from.
+//   - Taking a request off its queue is a compare-and-pop (takeRequest), so a response,
+//     a timeout and a write error can never finish the same request twice, nor finish
+//     the next request in its place.
+//
+// After each event the pump writes the next request of that client, if the client has
+// nothing in flight on its current queue and the queue is not empty. Nothing else
+// dispatches, so a request is never written twice.
+func (d *DefaultServerDispatcher) messagePump(run uint64, requestC, deletedC, timerC, readyC chan dispatchEvent, stoppedC chan struct{}) {
+	inFlight := map[string]inFlightRequest{}
+	var seq uint64
+	drop := func(clientID string) {
+		inFlight[clientID].stopTimer()
+		delete(inFlight, clientID)
+	}
 	for {
-		// rdy and clientQueue describe the client of the current event only. Carrying
-		// them over lets a later event for another client (e.g. a timeout) dispatch
-		// against a queue that is not its own.
-		rdy = false
-		clientQueue = nil
+		var ev dispatchEvent
 		select {
 		case <-stoppedC:
-			// Server was stopped
-			d.queueMap.Init()
+			// Server was stopped. Stop has already cleared the queues; any timeouts
+			// still running are released by stoppedC.
 			log.Info("stopped processing requests")
 			return
-		case clientID = <-requestC:
-			// Check whether there is a request queue for the specified client
-			clientQueue, ok = d.queueMap.Get(clientID)
-			if !ok {
-				// No client queue found (client was removed)
-				// Deleting and canceling the context
-				clientCtx = clientContextMap[clientID]
-				delete(clientContextMap, clientID)
-				if clientCtx.ctx != nil {
-					clientCtx.cancel()
-				}
+		case ev = <-requestC:
+			// New request for this client
+		case ev = <-deletedC:
+			// The client's queue was removed; handled below like any other change.
+		case ev = <-timerC:
+			cur, ok := inFlight[ev.clientID]
+			if !ok || cur.seq != ev.seq {
+				// The request this timer was started for has already ended.
+				log.Debugf("ignoring stale timeout for %v", ev.clientID)
 				continue
 			}
-			// Check whether we can transmit to client
-			clientCtx, ok = clientContextMap[clientID]
-			if !ok {
-				// First request for this client, ready to transmit
-				rdy = true
+			log.Debugf("timeout for client %v, canceling message", ev.clientID)
+			drop(ev.clientID)
+			if bundle, ok := d.takeRequest(ev.clientID, cur.queue, cur.requestID); ok {
+				log.Infof("request %v for %v timed out", cur.requestID, ev.clientID)
+				if d.onRequestCancel != nil {
+					d.onRequestCancel(ev.clientID, bundle.Call.UniqueId, bundle.Call.Payload,
+						ocpp.NewError(GenericError, "Request timed out", bundle.Call.UniqueId))
+				}
 			} else {
-				// If there is no active context, the client is ready to transmit
-				rdy = !clientCtx.isActive()
+				// An answer for the very same request is completing it right now.
+				log.Infof("timeout for %v, but no request left to cancel", ev.clientID)
 			}
-		case clientID = <-deletedC:
-			// The connection this client ID belonged to is gone. Drop its timeout so a
-			// charge point that has already re-dialed under the same ID can transmit
-			// straight away instead of waiting out the departed connection's timer.
-			clientCtx = clientContextMap[clientID]
-			delete(clientContextMap, clientID)
-			if clientCtx.isActive() {
-				clientCtx.cancel()
+		case ev = <-readyC:
+			if cur, ok := inFlight[ev.clientID]; ok && cur.requestID == ev.requestID && cur.generation == ev.generation {
+				drop(ev.clientID)
 			}
-			clientQueue, ok = d.queueMap.Get(clientID)
-			rdy = ok
-		case clientID, ok = <-timerC:
-			// Timeout elapsed
-			if !ok {
+			log.Debugf("%v ready to transmit again", ev.clientID)
+		}
+		select {
+		case <-stoppedC:
+			// Stopped while handling the event; the queues may already belong to the next run.
+			continue
+		default:
+		}
+		q, generation, ok := d.runQueue(run, ev.clientID)
+		if cur, busy := inFlight[ev.clientID]; busy {
+			if ok && cur.generation == generation {
+				// Still waiting for a response on the current connection
 				continue
 			}
-			// Canceling timeout context
-			log.Debugf("timeout for client %v, canceling message", clientID)
-			clientCtx = clientContextMap[clientID]
-			if clientCtx.isActive() {
-				clientCtx.cancel()
-				clientContextMap[clientID] = clientTimeoutContext{}
-			}
-			if d.pendingRequestState.HasPendingRequest(clientID) {
-				// Current request for client timed out. Removing request and triggering cancel callback.
-				// The queue may hold nothing to cancel: an answer for the very same request
-				// can be completing it right now, having already taken it off the queue.
-				q, ok := d.queueMap.Get(clientID)
-				var bundle RequestBundle
-				if ok {
-					bundle, ok = q.Peek().(RequestBundle)
-				}
-				if ok {
-					d.CompleteRequest(clientID, bundle.Call.UniqueId)
-					log.Infof("request %v for %v timed out", bundle.Call.UniqueId, clientID)
-					if d.onRequestCancel != nil {
-						d.onRequestCancel(clientID, bundle.Call.UniqueId, bundle.Call.Payload,
-							ocpp.NewError(GenericError, "Request timed out", bundle.Call.UniqueId))
-					}
-				} else {
-					log.Infof("timeout for %v, but no request left to cancel", clientID)
-				}
-			}
-		case clientID = <-d.readyForDispatch:
-			// Cancel previous timeout (if any)
-			clientCtx, ok = clientContextMap[clientID]
-			if ok && clientCtx.isActive() {
-				clientCtx.cancel()
-				clientContextMap[clientID] = clientTimeoutContext{}
-			}
-			// Client can now transmit again
-			clientQueue, ok = d.queueMap.Get(clientID)
-			if ok {
-				// Ready to transmit
-				rdy = true
-			}
-			log.Debugf("%v ready to transmit again", clientID)
+			// Written to a connection that is gone; no response will come on this one.
+			drop(ev.clientID)
 		}
-		// Only dispatch request if able to send and request queue isn't empty
-		if rdy && clientQueue != nil && !clientQueue.IsEmpty() {
-			// Send request & set new context
-			clientCtx = d.dispatchNextRequest(clientID)
-			clientContextMap[clientID] = clientCtx
-			if clientCtx.isActive() {
-				go d.waitForTimeout(clientID, clientCtx, timerC, stoppedC)
+		if !ok || q.IsEmpty() {
+			continue
+		}
+		seq++
+		if req, sent := d.dispatchNextRequest(run, ev.clientID, q, generation, seq); sent {
+			inFlight[ev.clientID] = req
+			if req.ctx != nil {
+				go d.waitForTimeout(ev.clientID, req, timerC, stoppedC)
 			}
-			// Update ready state
-			rdy = false
 		}
 	}
 }
 
-func (d *DefaultServerDispatcher) dispatchNextRequest(clientID string) (clientCtx clientTimeoutContext) {
-	// Get first element in queue
-	q, ok := d.queueMap.Get(clientID)
-	if !ok {
-		log.Errorf("failed to dispatch next request for %s, no request queue available", clientID)
-		return
-	}
+// dispatchNextRequest writes the request at the front of q to the client. It reports
+// whether the request was written; if it was not, the request has been completed with an
+// error and the pump has been told to carry on with the next one.
+func (d *DefaultServerDispatcher) dispatchNextRequest(run uint64, clientID string, q RequestQueue, generation uint64, seq uint64) (req inFlightRequest, sent bool) {
+	// The request is marked pending under queueMutex, after checking that it is still at
+	// the front of the client's current queue. Otherwise a disconnect (or a Stop) that
+	// happens in between could leave it marked pending with no queue holding it.
+	d.queueMutex.Lock()
 	bundle, ok := q.Peek().(RequestBundle)
-	if !ok || bundle.Call == nil {
+	ok = ok && bundle.Call != nil
+	if ok {
+		_, current := d.queueMap.Get(clientID)
+		ok = current && d.run == run && d.generations[clientID] == generation
+		if !ok {
+			d.queueMutex.Unlock()
+			log.Debugf("not dispatching request for %s, its queue was removed", clientID)
+			return
+		}
+	} else {
+		d.queueMutex.Unlock()
 		log.Errorf("failed to dispatch next request for %s, request queue is empty", clientID)
 		return
 	}
 	jsonMessage := bundle.Data
 	callID := bundle.Call.GetUniqueId()
+	// Only one request per client is ever pending, and the pump only gets here when
+	// nothing is in flight for the client's current connection. Anything still marked
+	// pending was left behind by an earlier connection (e.g. a disconnect that raced the
+	// previous dispatch) and would make the state ignore this request.
+	if d.pendingRequestState.HasPendingRequest(clientID) {
+		d.pendingRequestState.ClearClientPendingRequest(clientID)
+	}
 	d.pendingRequestState.AddPendingRequest(clientID, callID, bundle.Call.Payload)
+	d.queueMutex.Unlock()
 	err := d.network.Write(clientID, jsonMessage)
 	if err != nil {
 		log.Errorf("error while sending message: %v", err)
 		//TODO: handle retransmission instead of removing pending request
-		d.CompleteRequest(clientID, callID)
-		if d.onRequestCancel != nil {
+		_, taken := d.takeRequest(clientID, q, callID)
+		if !taken {
+			// The queue may be gone already, with nobody left to clear the pending request.
+			d.queueMutex.Lock()
+			d.pendingRequestState.DeletePendingRequest(clientID, callID)
+			d.queueMutex.Unlock()
+		}
+		if taken && d.onRequestCancel != nil {
 			d.onRequestCancel(clientID, bundle.Call.UniqueId, bundle.Call.Payload,
 				ocpp.NewError(InternalError, err.Error(), bundle.Call.UniqueId))
 		}
+		// Nothing is in flight now; let the pump move on to the next request.
+		d.signalReadyForDispatch(dispatchEvent{clientID: clientID})
 		return
 	}
-	// Create and return context (only if timeout is set)
+	req = inFlightRequest{queue: q, generation: generation, requestID: callID, seq: seq}
+	// Create the timeout (only if timeout is set)
 	if d.timeout > 0 {
-		ctx, cancel := context.WithTimeout(context.TODO(), d.timeout)
-		clientCtx = clientTimeoutContext{ctx: ctx, cancel: cancel}
+		req.ctx, req.cancel = context.WithTimeout(context.TODO(), d.timeout)
 	}
 	log.Infof("dispatched request %s for %s", callID, clientID)
 	log.Debugf("sent JSON message to %s: %s", clientID, string(jsonMessage))
-	return
+	return req, true
 }
 
-// waitForTimeout reports the timeout of clientCtx to the pump of the run that owns
-// timerC and stoppedC. The channels are passed in rather than read from the dispatcher,
-// because a Stop followed by a Start replaces them.
+// waitForTimeout reports the timeout of req to the pump of the run that owns timerC and
+// stoppedC. The channels are passed in rather than read from the dispatcher, because a
+// Stop followed by a Start replaces them.
 //
 // No lock may be held while sending: the pump takes the dispatcher's lock for every
 // event it handles, so a sender that blocks on a full timerC while holding it keeps the
 // pump from ever draining the channel.
-func (d *DefaultServerDispatcher) waitForTimeout(clientID string, clientCtx clientTimeoutContext, timerC chan<- string, stoppedC <-chan struct{}) {
-	defer clientCtx.cancel()
+func (d *DefaultServerDispatcher) waitForTimeout(clientID string, req inFlightRequest, timerC chan<- dispatchEvent, stoppedC <-chan struct{}) {
+	defer req.cancel()
 	log.Debugf("started timeout timer for %s", clientID)
 	select {
-	case <-clientCtx.ctx.Done():
-		err := clientCtx.ctx.Err()
+	case <-req.ctx.Done():
+		err := req.ctx.Err()
 		if err == context.DeadlineExceeded {
 			// Timeout triggered, notifying messagePump. The wait is bounded by the
 			// dispatcher stopping, so no goroutine outlives its run.
 			select {
-			case timerC <- clientID:
+			case timerC <- dispatchEvent{clientID: clientID, seq: req.seq}:
 			case <-stoppedC:
 			}
 		} else {
@@ -718,40 +822,66 @@ func (d *DefaultServerDispatcher) waitForTimeout(clientID string, clientCtx clie
 	}
 }
 
+// takeRequest removes the request requestID from the front of q, if it is still there,
+// and clears its pending state. It reports whether it removed the request.
+//
+// Every path that ends a request goes through here: a response, a timeout, a write
+// error. Peeking and popping under one lock means only one of them can end a given
+// request, and none of them can end the next request in its place.
+func (d *DefaultServerDispatcher) takeRequest(clientID string, q RequestQueue, requestID string) (RequestBundle, bool) {
+	d.queueMutex.Lock()
+	bundle, ok := q.Peek().(RequestBundle)
+	ok = ok && bundle.Call != nil && bundle.Call.UniqueId == requestID
+	if ok {
+		q.Pop()
+		d.pendingRequestState.DeletePendingRequest(clientID, requestID)
+	}
+	d.queueMutex.Unlock()
+	return bundle, ok
+}
+
 func (d *DefaultServerDispatcher) CompleteRequest(clientID string, requestID string) {
-	q, ok := d.queueMap.Get(clientID)
+	d.completeRequest(clientID, requestID)
+}
+
+// completeRequest is CompleteRequest, reporting whether the response for requestID should
+// be delivered: requestID was the request at the front of the client's queue, or it is
+// marked pending without being queued (e.g. it was put into the pending state directly).
+// Otherwise the request has already been completed (e.g. it timed out).
+func (d *DefaultServerDispatcher) completeRequest(clientID string, requestID string) bool {
+	q, generation, ok := d.clientQueue(clientID)
+	if ok {
+		_, ok = d.takeRequest(clientID, q, requestID)
+	}
 	if !ok {
-		log.Errorf("attempting to complete request for client %v, but no matching queue found", clientID)
-		return
+		// Ending a request also clears its pending state under queueMutex, so a request
+		// that is still pending here has not been ended by anything else.
+		d.queueMutex.Lock()
+		_, pending := d.pendingRequestState.GetClientState(clientID).GetPendingRequest(requestID)
+		if pending {
+			d.pendingRequestState.DeletePendingRequest(clientID, requestID)
+		}
+		d.queueMutex.Unlock()
+		if !pending {
+			log.Debugf("request %v for %v has already ended", requestID, clientID)
+		}
+		return pending
 	}
-	el := q.Peek()
-	if el == nil {
-		log.Errorf("attempting to pop front of queue, but queue is empty")
-		return
-	}
-	bundle, _ := el.(RequestBundle)
-	callID := bundle.Call.GetUniqueId()
-	if callID != requestID {
-		log.Errorf("internal state mismatch: processing response for %v but expected response for %v", requestID, callID)
-		return
-	}
-	q.Pop()
-	d.pendingRequestState.DeletePendingRequest(clientID, requestID)
-	log.Debugf("completed request %s for %s", callID, clientID)
+	log.Debugf("completed request %s for %s", requestID, clientID)
 	// Signal that next message in queue may be sent
-	d.signalReadyForDispatch(clientID)
+	d.signalReadyForDispatch(dispatchEvent{clientID: clientID, requestID: requestID, generation: generation})
+	return true
 }
 
 // signalReadyForDispatch tells messagePump that clientID may transmit again.
 //
-// messagePump calls CompleteRequest itself while handling a request timeout or a write
-// error, and it is the only reader of readyForDispatch, so a blocking send here wedges
-// the pump against its own signal and stops every client on the server. The send must
-// therefore never block the caller; when the buffer is busy, a sender goroutine waits
-// on the pump's behalf instead.
-func (d *DefaultServerDispatcher) signalReadyForDispatch(clientID string) {
+// messagePump calls this itself after a write error, and it is the only reader of
+// readyForDispatch, so a blocking send here wedges the pump against its own signal and
+// stops every client on the server. The send must therefore never block the caller;
+// when the buffer is busy, a sender goroutine waits on the pump's behalf instead.
+func (d *DefaultServerDispatcher) signalReadyForDispatch(ev dispatchEvent) {
 	d.mutex.RLock()
-	stoppedC := d.stoppedC
+	readyC, stoppedC := d.readyForDispatch, d.stoppedC
 	d.mutex.RUnlock()
-	signalClient(d.readyForDispatch, stoppedC, clientID)
+	signalClient(readyC, stoppedC, ev)
 }

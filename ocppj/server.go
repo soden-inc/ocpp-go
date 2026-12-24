@@ -252,6 +252,14 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 			}
 		}
 		err = ocppErr
+		// A response that fails to parse or validate is still the answer to the request
+		// in flight: complete it with the error, rather than letting the request (and
+		// every request queued behind it) wait for the timeout.
+		if s.isPendingResponse(parsedJson, pending, messageID) && s.completeRequest(wsChannel.ID(), messageID) {
+			if s.errorHandler != nil {
+				s.errorHandler(wsChannel, ocppErr, nil)
+			}
+		}
 		// Send error to other endpoint if a message ID is available
 		if ocppErr.MessageId != "" {
 			err2 := s.SendError(wsChannel.ID(), ocppErr.MessageId, ocppErr.Code, ocppErr.Description, nil)
@@ -273,20 +281,58 @@ func (s *Server) ocppMessageHandler(wsChannel ws.Channel, data []byte) error {
 		case CALL_RESULT:
 			callResult := message.(*CallResult)
 			log.Debugf("handling incoming CALL RESULT [%s] from %s", callResult.UniqueId, wsChannel.ID())
-			s.dispatcher.CompleteRequest(wsChannel.ID(), callResult.GetUniqueId())
+			if !s.completeRequest(wsChannel.ID(), callResult.GetUniqueId()) {
+				log.Infof("discarding CALL RESULT [%s] from %s: the request has already ended", callResult.UniqueId, wsChannel.ID())
+				return nil
+			}
 			if s.responseHandler != nil {
 				s.responseHandler(wsChannel, callResult.Payload, callResult.UniqueId)
 			}
 		case CALL_ERROR:
 			callError := message.(*CallError)
-			log.Debugf("handling incoming CALL RESULT [%s] from %s", callError.UniqueId, wsChannel.ID())
-			s.dispatcher.CompleteRequest(wsChannel.ID(), callError.GetUniqueId())
+			log.Debugf("handling incoming CALL ERROR [%s] from %s", callError.UniqueId, wsChannel.ID())
+			if !s.completeRequest(wsChannel.ID(), callError.GetUniqueId()) {
+				log.Infof("discarding CALL ERROR [%s] from %s: the request has already ended", callError.UniqueId, wsChannel.ID())
+				return nil
+			}
 			if s.errorHandler != nil {
 				s.errorHandler(wsChannel, ocpp.NewError(callError.ErrorCode, callError.ErrorDescription, callError.UniqueId), callError.ErrorDetails)
 			}
 		}
 	}
 	return nil
+}
+
+// requestCompleter is implemented by dispatchers that can tell whether a completion
+// matched the request in flight.
+type requestCompleter interface {
+	completeRequest(clientID string, requestID string) bool
+}
+
+// completeRequest completes a request on the dispatcher and reports whether it was the
+// request in flight. A response that arrives after the request timed out, or after it
+// was otherwise ended, must not reach the application a second time.
+// Dispatchers that cannot tell are trusted.
+func (s *Server) completeRequest(clientID string, requestID string) bool {
+	if c, ok := s.dispatcher.(requestCompleter); ok {
+		return c.completeRequest(clientID, requestID)
+	}
+	s.dispatcher.CompleteRequest(clientID, requestID)
+	return true
+}
+
+// isPendingResponse reports whether a message that failed to parse is a CALL_RESULT or
+// CALL_ERROR for the request that is pending for the client.
+func (s *Server) isPendingResponse(parsedJson []interface{}, pending ClientState, messageID string) bool {
+	if messageID == "" || len(parsedJson) == 0 {
+		return false
+	}
+	typeID, ok := parsedJson[0].(float64)
+	if !ok || (MessageType(typeID) != CALL_RESULT && MessageType(typeID) != CALL_ERROR) {
+		return false
+	}
+	_, ok = pending.GetPendingRequest(messageID)
+	return ok
 }
 
 // HandleFailedResponseError allows to handle failures while sending responses (either CALL_RESULT or CALL_ERROR).
